@@ -2312,4 +2312,4 @@ _G.__PvPBotStop = function()
 		pcall(function() w:Destroy() end)
 	end
 	_G.__PvPBotStop = nil
-enda
+end
