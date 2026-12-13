@@ -137,6 +137,8 @@ local S = {
 	DashDodge = true,
 	AutoBlock = false,
 	ShowBox = true,
+	AutoCraft = false,
+	AutoEquip = false,
 }
 
 local X = {
@@ -191,6 +193,7 @@ local Combat = tryRequire(function() return ReplicatedStorage.Modules.Client.Gam
 local Ability = tryRequire(function() return ReplicatedStorage.Modules.Client.Game.AbilityController end)
 local Hotbar = tryRequire(function() return ReplicatedStorage.HotbarAPI end)
 local CombatConfig = tryRequire(function() return ReplicatedStorage.Modules.Shared.CombatConfig end)
+local CombatShared = tryRequire(function() return ReplicatedStorage.Modules.Shared.CombatShared end)
 local AbilityConfig = tryRequire(function() return ReplicatedStorage.Modules.Shared.AbilityConfig end)
 local ABILITY_CFG = AbilityConfig and AbilityConfig.Abilities
 local hasAbilities = Ability and Hotbar and Ability.Use and Ability.Remaining and Hotbar.GetSlot
@@ -199,6 +202,24 @@ function X.setBlock(want)
 	if want == X.blockHeld then return end
 	X.blockHeld = want
 	if Combat and Combat.SetBlockHeld then pcall(Combat.SetBlockHeld, want) end
+end
+
+function X.inputMode()
+	if CombatShared and CombatShared.InputMode then
+		local ok, m = pcall(CombatShared.InputMode)
+		if ok and type(m) == "string" then return m end
+	end
+	if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then return "Touch" end
+	return "KeyboardMouse"
+end
+
+function X.aimRadius(cam, pos)
+	local base = (X.inputMode() ~= "KeyboardMouse") and 100 or 60
+	local r = base * (cam.ViewportSize.Y / 1080)
+	local a = cam:WorldToViewportPoint(pos)
+	local b = cam:WorldToViewportPoint(pos + cam.CFrame.RightVector * 4.5)
+	local w = (Vector2.new(b.X, b.Y) - Vector2.new(a.X, a.Y)).Magnitude
+	return math.max(r, w, 12) * 0.85
 end
 
 function X.swinging(rig)
@@ -330,6 +351,7 @@ local MOUSE_AIMED = {
 	Fireball = true, AirSlash = true, HollowPurple = true, TimeBomb = true, Yank = true,
 	IceDragon = true, Snowball = true, Meteor = true, Geyser = true, IceTrap = true,
 	Blizzard = true, WaterPrison = true, WaterCannon = true, Flamethrower = true,
+	LightningDash = true, Grapple = true, RandomTeleport = true, BorrowedTime = true,
 }
 local FREE_AIM = {
 	Jet = true, AirDash = true, Updraft = true, FlashStep = true, Rewind = true,
@@ -350,9 +372,14 @@ local BUFF = {
 	StaticShield = true, FrostArmor = true, Adapt = true, Underdog = true, IronBody = true, Endure = true,
 	Awakening = true, Guardian = true, Reflect = true, Phoenix = true, UltraInstinct = true,
 	HeavyLanding = true, ShadowFists = true, BlinkFists = true,
+	Shrink = true, LightningSpeed = true, LightningReflexes = true, RockShield = true, StarPower = true,
 }
 local HEAL = { Heal = true, Regeneration = true }
-local GAP = { AirDash = true, FlashStep = true, Blink = true, ShadowStep = true }
+local GAP = {
+	AirDash = true, FlashStep = true, Blink = true, ShadowStep = true,
+	LightningDash = true, Grapple = true, TimeSkip = true, Pounce = true, Telefrag = true,
+	RandomTeleport = true, BorrowedTime = true, Tackle = true, Juggernaut = true,
+}
 
 local function num(v) return type(v) == "number" and v or nil end
 
@@ -386,7 +413,11 @@ local function classify(id)
 	end
 	if GAP[id] then
 		info.kind = "gap"
-		info.max = num(c.Range) and c.Range * 0.9 or 40
+		local gm = num(c.Range) or num(c.Distance)
+		local gs, gt = num(c.Speed), num(c.Time)
+		if not gm and gs and gt then gm = gs * gt end
+		info.max = gm and gm * 0.9 or 40
+		info.min = math.min(18, info.max * 0.6)
 		return info
 	end
 	if not hasDamage(c) then return false end
@@ -442,7 +473,7 @@ local function eligible(info, ctx)
 	if k == "heal" then return ctx.hp < CONFIG.HealBelow and d > 16 end
 	if ctx.enemyImmune then return false end
 	if k == "gap" then
-		if not ctx.chasing or d < 18 or d > (info.max or 40) or not ctx.los then return false end
+		if not ctx.chasing or d < (info.min or 18) or d > (info.max or 40) or not ctx.los then return false end
 		if ctx.ady > CONFIG.MaxDyGap then return false end
 		if info.mouse then return ctx.onScreen end
 		return ctx.facing >= 0.9
@@ -514,6 +545,7 @@ local forcePathUntil, pathHoldUntil = 0, 0
 local smoothAt, smoothGoal = 0, nil
 local probeAt, probeDir, probeCache = 0, nil, nil
 local edgePref = 1
+X.camUntil = 0
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -958,21 +990,34 @@ end
 local function doDash(kind, dir)
 	if Combat and Combat.Dash then
 		local c = kind and getControls()
+		local cam = Workspace.CurrentCamera
+		local d = dir and safeUnit(flat(dir)) or Vector3.zero
+		local savedCF
+		if kind and cam and d ~= Vector3.zero then
+			local look
+			if kind == "front" then
+				look = d
+			elseif kind == "back" then
+				look = -d
+			else
+				look = Vector3.yAxis:Cross(d)
+			end
+			savedCF = cam.CFrame
+			local p = savedCF.Position
+			cam.CFrame = CFrame.lookAt(p, p + look)
+		end
 		local orig
 		if c then
 			orig = rawget(c, "GetMoveVector")
 			c.GetMoveVector = function()
 				if kind == "front" then return Vector3.new(0, 0, -1) end
 				if kind == "back" then return Vector3.new(0, 0, 1) end
-				local cam = Workspace.CurrentCamera
-				local look = cam and flat(cam.CFrame.LookVector) or Vector3.zero
-				if look.Magnitude < 0.01 or not dir then return Vector3.new(1, 0, 0) end
-				local right = look.Unit:Cross(Vector3.yAxis)
-				return Vector3.new(dir:Dot(right) >= 0 and 1 or -1, 0, 0)
+				return Vector3.new(1, 0, 0)
 			end
 		end
 		pcall(Combat.Dash)
 		if c then c.GetMoveVector = orig end
+		if savedCF then cam.CFrame = savedCF end
 	else
 		tapBtn(ui.Dash, 32)
 	end
@@ -1155,6 +1200,7 @@ local function terrainAssist(myRig, moveDir, now, faceDir, snap)
 	local P = probeAhead(myRig, d, now)
 	local plan = gapPlan(P, sp, now)
 	if not plan then return end
+	if plan == "dash" and P.gapAt <= 14 then X.camUntil = now + 0.5 end
 	if P.gapAt > 3 + sp * 0.03 then return end
 	if plan == "dash" and not act.dash and not isIncap(myRig.Char) then
 		local okFace = snap and faceDir ~= nil and safeUnit(flat(faceDir)):Dot(d) >= 0.9
@@ -1339,7 +1385,7 @@ local function combat(myRig, enemyRig, dist, now, dt)
 	local onScreen = false
 	local faceRef = flat(root.CFrame.LookVector)
 	if cam then
-		onScreen = screenDist(cam, eTorso) <= CONFIG.AimPixels
+		onScreen = screenDist(cam, eTorso) <= X.aimRadius(cam, eTorso)
 		if shiftLocked then
 			local camLook = flat(cam.CFrame.LookVector)
 			if camLook.Magnitude > 0.01 then faceRef = camLook end
@@ -1536,7 +1582,7 @@ local function combat(myRig, enemyRig, dist, now, dt)
 	end
 
 	-- Poderes
-	if not meIncap and not meSilenced and (now - timers.ability) >= CONFIG.AbilityInterval then
+	if not meIncap and not meSilenced and not myRig.Char:GetAttribute("Blocking") and (now - timers.ability) >= CONFIG.AbilityInterval then
 		ctx.dist, ctx.chasing, ctx.hp, ctx.ady = dist, chasing, hp, ady
 		ctx.facing, ctx.onScreen, ctx.los, ctx.enemyImmune = facing, onScreen, losClear, immune
 		act.cast = true
@@ -1549,7 +1595,7 @@ local function combat(myRig, enemyRig, dist, now, dt)
 		math.cos(now * 1.9) * wob
 	)
 
-	return moveDir, faceDir, snap, mode, checkStuck, camPoint, enemyBlocking, hit, (chasing and not losClear)
+	return moveDir, faceDir, snap, mode, checkStuck, camPoint, enemyBlocking, hit, (chasing and (not losClear or moveDir:Dot(forward) < 0.85))
 end
 
 local function applyFacing(myRig, dir, snap, dt)
@@ -1667,6 +1713,223 @@ pcall(function()
 end)
 local lastHud = 0
 
+local CraftingData = tryRequire(function() return ReplicatedStorage.Modules.Shared.CraftingData end)
+local CraftingUI = tryRequire(function() return ReplicatedStorage.Modules.Client.Interface.CraftingInterface end)
+local DataCtl = tryRequire(function() return ReplicatedStorage.Modules.Client.Core.DataController end)
+local Bridge = tryRequire(function() return ReplicatedStorage.Modules.Packages.BridgeKet end)
+
+X.craftTried = {}
+X.craftMsg = "Craft: -"
+X.crafting = false
+X.equipSig = nil
+X.dashSeen = 0
+X.dashHooked = false
+
+if Combat and Combat.DashUsed then
+	X.dashHooked = true
+	connections[#connections + 1] = Combat.DashUsed:Connect(function(kind)
+		local t = os.clock()
+		X.dashSeen = t
+		if kind == "Front" then timers.dashF = t else timers.dashS = t end
+	end)
+end
+
+function X.ownedSet()
+	local set = {}
+	if CraftingUI and CraftingUI.GetOwnedFundamentals then
+		local ok, t = pcall(CraftingUI.GetOwnedFundamentals)
+		if ok and type(t) == "table" then
+			for k, v in pairs(t) do
+				if v == true then set[k] = true end
+			end
+			return set
+		end
+	end
+	local d = DataCtl and DataCtl.Data and DataCtl.Data.owned_fundamentals
+	if type(d) == "table" then
+		for _, id in ipairs(d) do set[id] = true end
+	end
+	return set
+end
+
+function X.craftedSet()
+	local set = {}
+	if CraftingUI and CraftingUI.GetInventory then
+		local ok, list = pcall(CraftingUI.GetInventory)
+		if ok and type(list) == "table" then
+			for _, e in ipairs(list) do
+				if type(e) == "table" and e.Id then set[e.Id] = true end
+			end
+		end
+	end
+	local d = DataCtl and DataCtl.Data and DataCtl.Data.crafted_abilities
+	if type(d) == "table" then
+		for _, id in ipairs(d) do set[id] = true end
+	end
+	return set
+end
+
+local KIND_RANK = { ranged = 1, melee = 1, aoe = 1, gap = 2, buff = 3, heal = 4 }
+
+function X.craftable()
+	local list = {}
+	if not CraftingData or type(CraftingData.RecipeById) ~= "table" then return list end
+	local owned, crafted = X.ownedSet(), X.craftedSet()
+	for id, r in pairs(CraftingData.RecipeById) do
+		if type(r) == "table" and type(id) == "string" and not crafted[id]
+			and type(r.Parts) == "table" and #r.Parts > 0 then
+			local ok = true
+			for _, part in ipairs(r.Parts) do
+				if not owned[part] then
+					ok = false
+					break
+				end
+			end
+			if ok and type(CraftingData.Match) == "function" then
+				local okM, m = pcall(CraftingData.Match, r.Parts)
+				if okM and type(m) == "table" and m.Id ~= id then ok = false end
+			end
+			if ok then list[#list + 1] = { Id = id, Name = r.Name, Rank = 5 } end
+		end
+	end
+	for _, e in ipairs(list) do
+		local info = getInfo(e.Id)
+		e.Rank = info and KIND_RANK[info.kind] or 5
+	end
+	table.sort(list, function(a, b)
+		if a.Rank ~= b.Rank then return a.Rank < b.Rank end
+		return a.Id < b.Id
+	end)
+	return list
+end
+
+function X.craftStep()
+	if X.crafting then return end
+	if not CraftingData or not Bridge then
+		X.craftMsg = "Craft: modulo indisponivel"
+		return
+	end
+	if player:GetAttribute("InArena") == true then
+		X.craftMsg = "Craft: indisponivel na arena"
+		return
+	end
+	X.crafting = true
+	local list = X.craftable()
+	local now = os.clock()
+	local done = false
+	for _, r in ipairs(list) do
+		if (now - (X.craftTried[r.Id] or -1e9)) >= 20 then
+			X.craftTried[r.Id] = now
+			local ok, res = pcall(function()
+				return Bridge.get("Crafting"):InvokeServer("Craft", r.Id)
+			end)
+			local label = r.Name or r.Id
+			if ok and type(res) == "table" and res.Ok then
+				X.craftMsg = "Craft: " .. label .. " criado"
+			else
+				local why = (ok and type(res) == "table") and tostring(res.Reason or "recusado") or "falhou"
+				X.craftMsg = "Craft: " .. label .. " " .. why
+			end
+			done = true
+			break
+		end
+	end
+	if not done then
+		X.craftMsg = (#list == 0) and "Craft: nada para craftar" or "Craft: aguardando"
+	end
+	X.crafting = false
+end
+
+function X.pickBest(crafted)
+	local dmg, gap, buff = {}, {}, {}
+	for id in pairs(crafted) do
+		local info = type(id) == "string" and getInfo(id) or nil
+		if info then
+			local c = ABILITY_CFG and ABILITY_CFG[id]
+			if info.kind == "gap" then
+				gap[#gap + 1] = { id = id, s = info.max or 0 }
+			elseif info.kind == "buff" then
+				buff[#buff + 1] = { id = id, s = 1 }
+			elseif info.kind ~= "heal" then
+				local best, cd = 0, 8
+				if type(c) == "table" then
+					for k, v in pairs(c) do
+						if type(v) == "number" and v > 0 and string.find(k, "Damage", 1, true) then
+							best = math.max(best, v)
+						end
+					end
+					cd = num(c.Cooldown) or cd
+				end
+				dmg[#dmg + 1] = { id = id, s = best / math.max(cd, 1) }
+			end
+		end
+	end
+	local function byScore(a, b)
+		if a.s ~= b.s then return a.s > b.s end
+		return a.id < b.id
+	end
+	table.sort(dmg, byScore)
+	table.sort(gap, byScore)
+	table.sort(buff, byScore)
+	local out = {}
+	local function take(list)
+		local e = table.remove(list, 1)
+		if e then out[#out + 1] = e.id end
+		return e ~= nil
+	end
+	take(dmg)
+	take(dmg)
+	if not take(gap) then
+		if not take(dmg) then take(buff) end
+	end
+	while #out < 3 and (take(dmg) or take(gap) or take(buff)) do end
+	return out
+end
+
+function X.equipBest()
+	if not (hasAbilities and CraftingData and type(CraftingData.RecipeById) == "table") then return false end
+	if player:GetAttribute("InArena") == true then return false end
+	local chosen = X.pickBest(X.craftedSet())
+	if #chosen == 0 then return false end
+	local count = Hotbar.SLOT_COUNT or 3
+	for i = 1, math.min(count, #chosen) do
+		local id = chosen[i]
+		local okS, cur = pcall(Hotbar.GetSlot, i)
+		if not (okS and cur and cur.Id == id) then
+			local r = CraftingData.RecipeById[id]
+			if r then
+				for j = 1, count do
+					if j ~= i then
+						local okO, other = pcall(Hotbar.GetSlot, j)
+						if okO and other and other.Id == id then pcall(Hotbar.ClearSlot, j) end
+					end
+				end
+				pcall(Hotbar.SetSlot, i, { Id = r.Id, Name = r.Name, Parts = r.Parts, Icon = r.Icon })
+			end
+		end
+	end
+	return true
+end
+
+function X.autoEquipTick()
+	if player:GetAttribute("InArena") == true then return end
+	local n = 0
+	for _ in pairs(X.craftedSet()) do n += 1 end
+	local sig = n .. (CONFIG.UseBuffs and "b" or "n")
+	if sig == X.equipSig then return end
+	if X.equipBest() then X.equipSig = sig end
+end
+
+task.spawn(function()
+	while running do
+		if not DataCtl or DataCtl.IsLoaded then
+			if S.AutoCraft then pcall(X.craftStep) end
+			if S.AutoEquip then pcall(X.autoEquipTick) end
+		end
+		task.wait(1.5)
+	end
+end)
+
 ---------------------------------------------------------------------
 -- PAINEL (AetherUI) - so botoes, toggles e listas
 ---------------------------------------------------------------------
@@ -1717,6 +1980,7 @@ function X.updateLive()
 		end
 		X.setText(X.skillLabels[i], text)
 	end
+	X.setText(X.lblCraft, X.craftMsg)
 	X.setText(X.lblStatus, "Status: " .. (enabled and status or "Desligado"))
 	local tgt = "Alvo: -"
 	if enabled and lockedTarget then
@@ -1845,6 +2109,17 @@ function X.buildPanel()
 	for i = 1, 3 do
 		toggle(tSkills, "Usar slot " .. i, "t_Slot" .. i, true, function(v) S.Slots[i] = v end)
 	end
+	X.lblCraft = tSkills:AddLabel({ Text = "Craft: -" })
+	toggle(tSkills, "Craftar automaticamente", "t_AutoCraft", false, function(v) S.AutoCraft = v end)
+	toggle(tSkills, "Equipar melhores poderes automaticamente", "t_AutoEquip", false, function(v)
+		S.AutoEquip = v
+		X.equipSig = nil
+	end)
+	tSkills:AddButton({ Name = "Craftar agora", Callback = function() task.spawn(X.craftStep) end })
+	tSkills:AddButton({
+		Name = "Equipar melhores agora",
+		Callback = function() task.spawn(X.equipBest) end,
+	})
 
 	-- COMBATE
 	local tCombat = win:AddTab("Combate", "sword")
@@ -2068,7 +2343,7 @@ local function step(dt)
 	end
 
 	if wantSprint then fastCam = true end
-	if camTravel and moveDir.Magnitude > 0.3 then
+	if (camTravel or now < X.camUntil) and moveDir.Magnitude > 0.3 then
 		camPoint = travelAim(rootPos, safeUnit(flat(moveDir)))
 		fastCam = true
 	end
@@ -2089,6 +2364,7 @@ local function step(dt)
 	setPunch(act.punch)
 	X.setBlock(act.block == true)
 	if act.dash then
+		local dashKind, prevF, prevS = act.dash, timers.dashF, timers.dashS
 		if act.dash == "front" then
 			timers.dashF = now + math.random() * CONFIG.DashExtraDelay
 		else
@@ -2096,6 +2372,13 @@ local function step(dt)
 		end
 		lastDash = act.dash
 		doDash(act.dash, act.dashDir)
+		if X.dashHooked then
+			task.delay(0.2, function()
+				if running and (X.dashSeen or 0) < now then
+					if dashKind == "front" then timers.dashF = prevF else timers.dashS = prevS end
+				end
+			end)
+		end
 	elseif act.cast then
 		if castAbility(now) then timers.ability = now end
 	end
