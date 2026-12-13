@@ -44,7 +44,7 @@ local CONFIG = {
 
 	-- Dash
 	DashMax = 120,
-	DashMinFactor = 0.8,
+	DashMinFactor = 0.65,
 	DashExtraDelay = 0.2,
 	BackDashMin = 0.7,
 	BackDashMax = 1.15,
@@ -104,8 +104,12 @@ local CONFIG = {
 	StartEnabled = false,
 
 	UsePathfinding = true,
-	PathInterval = 0.6,
-	StuckTime = 0.8,
+	PathInterval = 0.5,
+	StuckTime = 0.55,
+	PathHold = 1.2,
+	ForcePathTime = 2.5,
+	FlankRange = 14,
+	DashGap = true,
 
 	-- Hitbox: so o SEU soco
 	Hitbox = {
@@ -499,13 +503,17 @@ local timers = { dashF = 0, dashS = 0, ability = 0, jump = 0 }
 local idTimers = {}
 
 local path = PathfindingService:CreatePath({
-	AgentRadius = 2.0, AgentHeight = 5.0, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 5,
+	AgentRadius = 1.8, AgentHeight = 5.0, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4,
 })
 local wps, wpIndex = {}, 1
 local pathBusy, pathGoal, lastPathAt, pathFailUntil, pathGen = false, nil, 0, 0, 0
 local blockedAt, blockedCache = 0, false
 local lastPos, stuckSince, stuckCooldown = nil, nil, 0
 local unstickUntil, unstickSign = 0, 1
+local forcePathUntil, pathHoldUntil = 0, 0
+local smoothAt, smoothGoal = 0, nil
+local probeAt, probeDir, probeCache = 0, nil, nil
+local edgePref = 1
 
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -535,6 +543,7 @@ end
 
 local function resetPath()
 	wps, wpIndex, pathGoal = {}, 1, nil
+	smoothGoal = nil
 	pathGen += 1
 end
 
@@ -586,6 +595,66 @@ local function gapAhead(myRig, dir)
 	return (not groundAt(pos + d * 3)) and groundAt(pos + d * 9)
 end
 
+local PROBE = { 1.5, 3, 4.5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24 }
+
+local function floorAt(x, z, y)
+	local r = Workspace:Raycast(Vector3.new(x, y + 7, z), Vector3.new(0, -(10 + CONFIG.EdgeDrop), 0), rayParams)
+	return r and r.Position.Y or nil
+end
+
+local function dashClear(pos, dir, len)
+	local d = safeUnit(flat(dir))
+	if d == Vector3.zero then return false end
+	for _, h in ipairs({ -1.6, 0.4 }) do
+		local r = Workspace:Raycast(pos + Vector3.new(0, h, 0), d * len, rayParams)
+		if r and r.Instance.CanCollide and math.abs(r.Normal.Y) < 0.55 then return false end
+	end
+	return true
+end
+
+local function probeAhead(myRig, dir, now)
+	local d = safeUnit(flat(dir))
+	if d == Vector3.zero then return nil end
+	if probeCache and probeDir and now - probeAt < 0.06 and probeDir:Dot(d) > 0.97 then
+		return probeCache
+	end
+	local pos = myRig.Root.Position
+	local base = floorAt(pos.X, pos.Z, pos.Y - 3) or (pos.Y - 3)
+	local P = { base = base, gapAt = nil, landAt = nil, landY = nil, hasNil = false, clear = true }
+	local inGap = false
+	for i = 1, #PROBE do
+		local sd = PROBE[i]
+		local y = floorAt(pos.X + d.X * sd, pos.Z + d.Z * sd, base)
+		local deep = (y == nil) or (y < base - 6)
+		if deep then
+			if not inGap then
+				inGap = true
+				P.gapAt = sd
+			end
+			if y == nil then P.hasNil = true end
+		elseif inGap then
+			P.landAt, P.landY = sd, y
+			break
+		end
+	end
+	if P.gapAt then
+		P.clear = dashClear(pos, d, P.landAt or PROBE[#PROBE])
+	end
+	probeAt, probeDir, probeCache = now, d, P
+	return P
+end
+
+local function gapPlan(P, sp, now)
+	if not P or not P.gapAt or not P.landAt or not P.clear then return nil end
+	if P.landY - P.base > 4.5 then return nil end
+	local reach = math.max(sp, 14) * 0.42
+	if P.landAt - 2.5 <= reach then return "jump" end
+	if CONFIG.DashGap and P.landAt <= DASH_DIST - 1.5 and X.dashReady("front", now) then
+		return "dash"
+	end
+	return nil
+end
+
 local EDGE_ANGLES = { 0, 35, -35, 70, -70, 110, -110, 150, -150, 180 }
 
 local function edgeSafeDir(myRig, dir, now)
@@ -599,18 +668,27 @@ local function edgeSafeDir(myRig, dir, now)
 	local sp = flat(myRig.Root.AssemblyLinearVelocity).Magnitude
 	local look = math.clamp(CONFIG.EdgeLook + sp * 0.3, CONFIG.EdgeLook, 15)
 	local out, changed = dir, false
-	if not pathSafe(pos, flatDir, look) then
+	local P = probeAhead(myRig, flatDir, now)
+	if P and P.gapAt and P.gapAt <= look and P.hasNil and not gapPlan(P, sp, now) then
 		changed = true
 		out = Vector3.zero
 		for _, scale in ipairs({ 1, 0.5 }) do
 			for i = 2, #EDGE_ANGLES do
-				local cand = CFrame.Angles(0, math.rad(EDGE_ANGLES[i]), 0):VectorToWorldSpace(flatDir)
+				local a = EDGE_ANGLES[i] * edgePref
+				local cand = CFrame.Angles(0, math.rad(a), 0):VectorToWorldSpace(flatDir)
 				if pathSafe(pos, cand, look * scale) then
 					out = cand * math.min(dir.Magnitude, 1)
+					edgePref = (a < 0) and -1 or 1
 					break
 				end
 			end
 			if out ~= Vector3.zero then break end
+		end
+		if out == Vector3.zero then
+			local c = safeUnit(flat(PVP_POS - pos))
+			if c ~= Vector3.zero and pathSafe(pos, c, look * 0.5) then
+				out = c * math.min(dir.Magnitude, 1)
+			end
 		end
 	end
 	edgeAt, edgeIn, edgeOut, edgeChanged = now, dir, out, changed
@@ -644,6 +722,8 @@ local function dashReady(kind, now)
 	if kind == "front" then return (now - timers.dashF) >= DASH_CD + 0.05 end
 	return (now - timers.dashS) >= DASH_SIDE_CD + 0.05
 end
+
+X.dashReady = dashReady
 
 local function dashKindOf(dir, forward)
 	local d = dir:Dot(forward)
@@ -1038,7 +1118,7 @@ end
 -- MOVIMENTO
 ---------------------------------------------------------------------
 local function triggerJump(myRig, now)
-	if now - timers.jump < 0.6 then return end
+	if now - timers.jump < 0.45 then return end
 	timers.jump = now
 	myRig.Hum.Jump = true
 end
@@ -1046,17 +1126,52 @@ end
 local function obstacleAhead(myRig, dir)
 	local d = safeUnit(flat(dir))
 	if d == Vector3.zero then return false end
-	local p = myRig.Root.Position
-	local low = Workspace:Raycast(p - Vector3.new(0, 2.2, 0), d * 3.2, rayParams)
-	if low and low.Instance.CanCollide and math.abs(low.Normal.Y) < 0.5 then
-		return Workspace:Raycast(p + Vector3.new(0, 3.5, 0), d * 3.2, rayParams) == nil
+	local root = myRig.Root
+	local p = root.Position
+	local sp = flat(root.AssemblyLinearVelocity).Magnitude
+	local len = math.clamp(2.8 + sp * 0.1, 2.8, 5.5)
+	local feet = p.Y - 3
+	local low = Workspace:Raycast(Vector3.new(p.X, feet + 0.8, p.Z), d * len, rayParams)
+	if not low or not low.Instance.CanCollide or math.abs(low.Normal.Y) >= 0.55 then return false end
+	local high = Workspace:Raycast(Vector3.new(p.X, feet + 6.5, p.Z), d * len, rayParams)
+	if high and high.Instance.CanCollide then
+		forcePathUntil = os.clock() + CONFIG.ForcePathTime
+		return false
 	end
-	return false
+	return true
 end
 
 local function lineBlocked(from, to)
 	local r = Workspace:Raycast(from, to - from, rayParams)
 	return r ~= nil and r.Instance.CanCollide
+end
+
+local function terrainAssist(myRig, moveDir, now, faceDir, snap)
+	if moveDir.Magnitude < 0.3 then return end
+	local hum = myRig.Hum
+	if hum.FloorMaterial == Enum.Material.Air then return end
+	local d = safeUnit(flat(moveDir))
+	local sp = flat(myRig.Root.AssemblyLinearVelocity).Magnitude
+	local P = probeAhead(myRig, d, now)
+	local plan = gapPlan(P, sp, now)
+	if not plan then return end
+	if P.gapAt > 3 + sp * 0.03 then return end
+	if plan == "dash" and not act.dash and not isIncap(myRig.Char) then
+		local okFace = snap and faceDir ~= nil and safeUnit(flat(faceDir)):Dot(d) >= 0.9
+		local cam = Workspace.CurrentCamera
+		if okFace and hum.CameraOffset.X > 0.1 and cam then
+			okFace = safeUnit(flat(cam.CFrame.LookVector)):Dot(d) >= 0.8
+		end
+		if okFace then
+			act.dash = "front"
+			act.dashDir = d
+			task.delay(0.08, function()
+				if running then pcall(function() hum.Jump = true end) end
+			end)
+			return
+		end
+	end
+	triggerJump(myRig, now)
 end
 
 local function requestPath(fromPos, toPos, now)
@@ -1071,9 +1186,20 @@ local function requestPath(fromPos, toPos, now)
 			if ok and path.Status == Enum.PathStatus.Success then
 				wps = path:GetWaypoints()
 				wpIndex = (#wps >= 2) and 2 or 1
+				local rg = getRig(player.Character)
+				if rg and #wps >= 2 then
+					local rp = rg.Root.Position
+					local bi, bd = 1, math.huge
+					for i = 1, #wps do
+						local dd = (wps[i].Position - rp).Magnitude
+						if dd < bd then bd, bi = dd, i end
+					end
+					wpIndex = math.min(bi + 1, #wps)
+				end
+				smoothGoal = nil
 			else
 				wps, wpIndex = {}, 1
-				pathFailUntil = os.clock() + 1.5
+				pathFailUntil = os.clock() + 0.8
 			end
 		end
 		pathBusy = false
@@ -1091,21 +1217,57 @@ local function steerToward(myRig, dest, now)
 			blockedAt = now
 			blockedCache = dist > 6 and lineBlocked(pos, dest)
 		end
-		local needPath = math.abs(dest.Y - pos.Y) > 6 or blockedCache
-		if needPath then
+		local needPath = math.abs(dest.Y - pos.Y) > 6 or blockedCache or now < forcePathUntil
+		if needPath then pathHoldUntil = now + CONFIG.PathHold end
+		if needPath or now < pathHoldUntil then
 			local stale = (#wps == 0)
 				or (pathGoal and (pathGoal - dest).Magnitude > 10)
 				or (now - lastPathAt >= CONFIG.PathInterval)
 			if stale then requestPath(pos, dest, now) end
 
 			local wp = wps[wpIndex]
-			while wp and flat(wp.Position - pos).Magnitude < 3.2 and math.abs(wp.Position.Y - pos.Y) < 6 do
+			while wp do
+				local near = flat(wp.Position - pos).Magnitude < 3.2
+				local nxt = wps[wpIndex + 1]
+				local passed = nxt ~= nil
+					and flat(nxt.Position - pos).Magnitude < flat(nxt.Position - wp.Position).Magnitude - 0.5
+				if not ((near or passed) and math.abs(wp.Position.Y - pos.Y) < 6) then break end
 				if wp.Action == Enum.PathWaypointAction.Jump then triggerJump(myRig, now) end
 				wpIndex += 1
 				wp = wps[wpIndex]
 			end
+
+			if wp and now - smoothAt >= 0.1 then
+				smoothAt = now
+				smoothGoal = nil
+				local last = math.min(#wps, wpIndex + 3)
+				for k = last, wpIndex + 1, -1 do
+					local w = wps[k]
+					local jumpBefore = false
+					for j = wpIndex, k - 1 do
+						if wps[j].Action == Enum.PathWaypointAction.Jump then
+							jumpBefore = true
+							break
+						end
+					end
+					if not jumpBefore and math.abs(w.Position.Y - wp.Position.Y) < 2.5 then
+						local a = pos + Vector3.new(0, 1.5, 0)
+						local b = w.Position + Vector3.new(0, 3, 0)
+						local mid = (pos + w.Position) * 0.5
+						if not lineBlocked(a, b) and groundAt(mid) then
+							smoothGoal = w.Position
+							break
+						end
+					end
+				end
+			end
+
 			if wp then
-				goal = wp.Position
+				if smoothGoal and now - smoothAt < 0.25 then
+					goal = smoothGoal
+				else
+					goal = wp.Position
+				end
 				if wp.Action == Enum.PathWaypointAction.Jump and flat(wp.Position - pos).Magnitude < 7 then
 					triggerJump(myRig, now)
 				end
@@ -1129,10 +1291,11 @@ local function updateStuck(myRig, moveDir, now, dt)
 
 	if stuckSince and (now - stuckSince) >= CONFIG.StuckTime and now >= stuckCooldown then
 		stuckSince = nil
-		stuckCooldown = now + 1.5
+		stuckCooldown = now + 1.2
 		triggerJump(myRig, now)
-		unstickUntil = now + 0.45
+		unstickUntil = now + 0.3
 		unstickSign = (math.random() < 0.5) and 1 or -1
+		forcePathUntil = now + CONFIG.ForcePathTime
 		pathFailUntil = 0
 		resetPath()
 	end
@@ -1226,12 +1389,12 @@ local function combat(myRig, enemyRig, dist, now, dt)
 
 	local fdist = flat(pos - ePos).Magnitude
 	local goal = aimPos
-	if fdist < 30 and losClear and not immune and ady <= 8 and not onWanted
+	if fdist < CONFIG.FlankRange and losClear and not immune and ady <= 8 and not onWanted
 		and (pDir or eLook:Dot(toMe) > 0.1) then
 		local ang = math.atan2(toMe:Cross(dirWant).Y, toMe:Dot(dirWant))
 		local lim = math.rad(CONFIG.FlankAngle)
 		local nd = CFrame.Angles(0, math.clamp(ang, -lim, lim), 0):VectorToWorldSpace(toMe)
-		local r = math.max(fdist * 0.85, R.Melee)
+		local r = math.max(fdist * 0.8, R.Melee)
 		goal = Vector3.new(ePos.X + nd.X * r, aimPos.Y, ePos.Z + nd.Z * r)
 	end
 	local goalDir = safeUnit(flat(goal - pos), forward)
@@ -1288,7 +1451,7 @@ local function combat(myRig, enemyRig, dist, now, dt)
 		if mode == "Recuando" then
 			if dist < 14 and dashReady("side", now) then
 				local bd = safeUnit(-forward)
-				if pathSafe(pos, bd, DASH_SIDE_DIST) then
+				if pathSafe(pos, bd, DASH_SIDE_DIST) and dashClear(pos, bd, DASH_SIDE_DIST) then
 					act.dash = "back"
 					act.dashDir = bd
 					moveDir = bd
@@ -1297,7 +1460,7 @@ local function combat(myRig, enemyRig, dist, now, dt)
 		else
 			if S.DashDodge and (now - hurtAt) <= CONFIG.DodgeWindow and dist <= R.Melee + 3 and dashReady("side", now) then
 				local sd = safeUnit(right * sideToward)
-				if pathSafe(pos, sd, DASH_SIDE_DIST) then
+				if pathSafe(pos, sd, DASH_SIDE_DIST) and dashClear(pos, sd, DASH_SIDE_DIST) then
 					act.dash = "side"
 					act.dashDir = sd
 					moveDir = sd
@@ -1314,20 +1477,22 @@ local function combat(myRig, enemyRig, dist, now, dt)
 					if dashReady(kind, now)
 						and Lv >= L * CONFIG.BackDashMin and Lv <= L * CONFIG.BackDashMax
 						and segDist(flat(pos), flat(P), flat(ePos)) >= CONFIG.BackClearance
-						and pathSafe(pos, vd, Lv) then
+						and pathSafe(pos, vd, Lv) and dashClear(pos, vd, Lv) then
 						act.dash = kind
 						act.dashDir = vd
 						moveDir = vd
 					end
 				end
 			end
-			if S.DashChase and not act.dash and chasing and losClear
+			if S.DashChase and not act.dash and chasing and moveDir.Magnitude > 0.3
 				and dist >= DASH_DIST * CONFIG.DashMinFactor and dist <= CONFIG.DashMax
 				and dashReady("front", now) then
-				local aligned = (not shiftLocked) or moveDir:Dot(faceRef) >= 0.8
-				if aligned and pathSafe(pos, goalDir, DASH_DIST) then
+				local dd = safeUnit(flat(moveDir))
+				local dlen = math.min(DASH_DIST, dist + 2)
+				local aligned = ((not shiftLocked) or dd:Dot(faceRef) >= 0.8) and dd:Dot(goalDir) >= 0.7
+				if aligned and dashClear(pos, dd, dlen) and pathSafe(pos, dd, dlen) then
 					act.dash = "front"
-					act.dashDir = goalDir
+					act.dashDir = dd
 				end
 			end
 		end
@@ -1866,7 +2031,7 @@ local function step(dt)
 
 	if now < unstickUntil and moveDir.Magnitude > 0 then
 		local side = safeUnit(moveDir:Cross(Vector3.yAxis))
-		moveDir = safeUnit(moveDir * 0.4 + side * unstickSign)
+		moveDir = safeUnit(moveDir * 0.9 + side * unstickSign * 0.5)
 		faceDir = moveDir
 	end
 
@@ -1893,9 +2058,13 @@ local function step(dt)
 			edgeFrozenSince = nil
 		end
 		-- buraco pequeno a frente: pula por cima
-		if moveDir.Magnitude > 0.3 and gapAhead(myRig, moveDir) then
-			triggerJump(myRig, now)
+		if moveDir.Magnitude > 0.3 then
+			terrainAssist(myRig, moveDir, now, faceDir, snap)
 		end
+	end
+
+	if not useEdge and moveDir.Magnitude > 0.3 then
+		terrainAssist(myRig, moveDir, now, faceDir, snap)
 	end
 
 	if wantSprint then fastCam = true end
