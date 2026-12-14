@@ -55,8 +55,10 @@ local CONFIG = {
 	RetreatHealthPct = 0.18,
 
 	-- Bloqueio
-	BlockChance = 70,
+	BlockChance = 90,
+	BlockChanceReady = 15,
 	BlockTime = 0.4,
+	BlockTimeCd = 0.55,
 
 	-- Escolha de alvo
 	RescanInterval = 0.4,
@@ -139,6 +141,9 @@ local S = {
 	ShowBox = true,
 	AutoCraft = false,
 	AutoEquip = false,
+	RivalsFarm = false,
+	RivalsMode = "1v1",
+	ShowCd = true,
 }
 
 local X = {
@@ -802,7 +807,11 @@ local function basicEnemy(plr)
 	if char:FindFirstChildOfClass("ForceField") then return nil end
 	if not player.Neutral and player.Team and plr.Team == player.Team then return nil end
 
-	if player:GetAttribute("InArena") ~= nil then
+	if char:FindFirstChild("RivalsMate") then return nil end
+
+	if player:GetAttribute("Duel") == true then
+		if plr:GetAttribute("InArena") ~= true and plr:GetAttribute("Duel") ~= true then return nil end
+	elseif player:GetAttribute("InArena") ~= nil then
 		if player:GetAttribute("InArena") ~= true or plr:GetAttribute("InArena") ~= true then return nil end
 	elseif isInsideLobby(rig.Root.Position) then
 		return nil
@@ -1554,10 +1563,12 @@ local function combat(myRig, enemyRig, dist, now, dt)
 			blocking = true
 		elseif now >= X.blockCd and dist <= R.Melee + 3 and eLook:Dot(toMe) >= 0.35
 			and not (Combat.IsSwinging and Combat.IsSwinging())
-			and X.swinging(enemyRig) then
+			and (X.swinging(enemyRig) or (X.allOnCooldown() and X.enemyCastRecent(eChar, now))) then
 			X.blockCd = now + 0.45
-			if math.random() * 100 <= CONFIG.BlockChance then
-				X.blockUntil = now + CONFIG.BlockTime
+			local allCd = X.allOnCooldown()
+			local chance = allCd and CONFIG.BlockChance or CONFIG.BlockChanceReady
+			if math.random() * 100 <= chance then
+				X.blockUntil = now + (allCd and CONFIG.BlockTimeCd or CONFIG.BlockTime)
 				X.blockCd = X.blockUntil + 0.3
 				blocking = true
 			end
@@ -1930,6 +1941,203 @@ task.spawn(function()
 	end
 end)
 
+local RivalsModes = tryRequire(function() return ReplicatedStorage.Modules.Shared.RivalsModes end)
+
+X.rivalsMsg = "Rivals: -"
+X.rivalsAt = 0
+X.casts = setmetatable({}, { __mode = "k" })
+X.wrapped = {}
+X.cdGui = nil
+
+function X.allOnCooldown()
+	if not hasAbilities then return false end
+	local n = 0
+	for i = 1, (Hotbar.SLOT_COUNT or 3) do
+		local okS, slot = pcall(Hotbar.GetSlot, i)
+		local id = okS and slot and slot.Id
+		if type(id) == "string" and S.Slots[i] ~= false and getInfo(id) then
+			n += 1
+			local okR, rem = pcall(Ability.Remaining, id)
+			if not okR or type(rem) ~= "number" or rem <= 0.05 then return false end
+		end
+	end
+	return n > 0
+end
+
+function X.enemyCastRecent(char, now)
+	local rec = X.casts[char]
+	if not rec then return false end
+	for _, t in pairs(rec) do
+		if now - t <= 0.35 then return true end
+	end
+	return false
+end
+
+function X.noteCast(id, c)
+	local char = type(c) == "table" and c.Character or nil
+	if typeof(char) ~= "Instance" or char == player.Character then return end
+	local rec = X.casts[char]
+	if not rec then
+		rec = {}
+		X.casts[char] = rec
+	end
+	rec[id] = os.clock()
+end
+
+function X.hookMoves()
+	local ok, folder = pcall(function()
+		return ReplicatedStorage.Modules.Client.Game.AbilityController.Moves
+	end)
+	if not ok or not folder then return end
+	for _, m in ipairs(folder:GetChildren()) do
+		if m:IsA("ModuleScript") and not X.wrapped[m] then
+			local okR, mod = pcall(require, m)
+			if okR and type(mod) == "table" and type(mod.Cast) == "function" then
+				local id, orig = m.Name, mod.Cast
+				local okW = pcall(function()
+					mod.Cast = function(c, ...)
+						pcall(X.noteCast, id, c)
+						return orig(c, ...)
+					end
+				end)
+				if okW then X.wrapped[m] = { mod = mod, orig = orig } end
+			end
+		end
+	end
+end
+
+pcall(X.hookMoves)
+
+function X.cdEnsure()
+	if X.cdGui and X.cdGui.Parent then return X.cdGui end
+	pcall(function()
+		local g = Instance.new("BillboardGui")
+		g.Name = "PvPBotCd"
+		g.Size = UDim2.fromOffset(150, 64)
+		g.StudsOffset = Vector3.new(0, 3.6, 0)
+		g.AlwaysOnTop = true
+		g.MaxDistance = 250
+		g.LightInfluence = 0
+		g.ResetOnSpawn = false
+		g.Enabled = false
+		local t = Instance.new("TextLabel")
+		t.Name = "T"
+		t.Size = UDim2.fromScale(1, 1)
+		t.BackgroundColor3 = Color3.new(0, 0, 0)
+		t.BackgroundTransparency = 0.45
+		t.TextColor3 = Color3.new(1, 1, 1)
+		t.Font = Enum.Font.GothamMedium
+		t.TextSize = 11
+		t.RichText = true
+		t.Parent = g
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 6)
+		corner.Parent = t
+		g.Parent = (typeof(gethui) == "function" and gethui()) or playerGui
+		X.cdGui = g
+	end)
+	return X.cdGui
+end
+
+function X.cdUpdate()
+	local g = X.cdGui
+	local char = lockedTarget and lockedTarget.Character
+	local adorn = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+	if not (S.ShowCd and enabled and adorn) then
+		if g then g.Enabled = false end
+		return
+	end
+	g = X.cdEnsure()
+	if not g then return end
+	local now = os.clock()
+	local rows = {}
+	local rec = X.casts[char]
+	if rec then
+		for id, t in pairs(rec) do
+			local c = ABILITY_CFG and ABILITY_CFG[id]
+			local cd = (type(c) == "table" and num(c.Cooldown)) or 0
+			local rem = t + cd - now
+			if rem > -20 then rows[#rows + 1] = { id = id, rem = rem } end
+		end
+	end
+	table.sort(rows, function(a, b)
+		if a.rem ~= b.rem then return a.rem > b.rem end
+		return a.id < b.id
+	end)
+	local lines = {}
+	for i = 1, math.min(#rows, 4) do
+		local r = rows[i]
+		local pretty = (string.gsub(r.id, "(%l)(%u)", "%1 %2"))
+		if r.rem > 0 then
+			lines[#lines + 1] = string.format('<font color="#ff6a5f">%s %.1fs</font>', pretty, r.rem)
+		else
+			lines[#lines + 1] = string.format('<font color="#6aff8a">%s pronto</font>', pretty)
+		end
+	end
+	g.T.Text = #lines > 0 and table.concat(lines, "\n") or "Cooldown: sem dados"
+	g.Adornee = adorn
+	g.Enabled = true
+end
+
+task.spawn(function()
+	while running do
+		pcall(X.cdUpdate)
+		task.wait(0.1)
+	end
+end)
+
+function X.rivalsStep()
+	if not S.RivalsFarm then
+		X.rivalsMsg = "Rivals: desligado"
+		return
+	end
+	if not enabled then
+		X.rivalsMsg = "Rivals: ligue o bot"
+		return
+	end
+	if player:GetAttribute("Duel") == true then
+		X.rivalsMsg = "Rivals: em partida"
+		return
+	end
+	if player:GetAttribute("DuelQueued") == true then
+		X.rivalsMsg = "Rivals: na fila " .. S.RivalsMode
+		return
+	end
+	if player:GetAttribute("InArena") == true then
+		X.rivalsMsg = "Rivals: saia da arena PvP"
+		return
+	end
+	if not Bridge then
+		X.rivalsMsg = "Rivals: modulo indisponivel"
+		return
+	end
+	if RivalsModes and type(RivalsModes.Playable) == "function" then
+		local okP, playable = pcall(RivalsModes.Playable, S.RivalsMode)
+		if okP and not playable then
+			X.rivalsMsg = "Rivals: " .. S.RivalsMode .. " indisponivel"
+			return
+		end
+	end
+	if player:GetAttribute("DuelAnywhere") ~= true and player:GetAttribute("InDuels") ~= true then
+		X.rivalsMsg = "Rivals: va ao lobby de Rivals"
+		return
+	end
+	local now = os.clock()
+	if now - X.rivalsAt < 3 then return end
+	X.rivalsAt = now
+	local ok = pcall(function()
+		return Bridge.get("Duel"):InvokeServer("Queue", S.RivalsMode)
+	end)
+	X.rivalsMsg = ok and ("Rivals: entrando na fila " .. S.RivalsMode) or "Rivals: falhou ao entrar na fila"
+end
+
+task.spawn(function()
+	while running do
+		pcall(X.rivalsStep)
+		task.wait(1)
+	end
+end)
+
 ---------------------------------------------------------------------
 -- PAINEL (AetherUI) - so botoes, toggles e listas
 ---------------------------------------------------------------------
@@ -1981,6 +2189,7 @@ function X.updateLive()
 		X.setText(X.skillLabels[i], text)
 	end
 	X.setText(X.lblCraft, X.craftMsg)
+	X.setText(X.lblRivals, X.rivalsMsg)
 	X.setText(X.lblStatus, "Status: " .. (enabled and status or "Desligado"))
 	local tgt = "Alvo: -"
 	if enabled and lockedTarget then
@@ -2111,15 +2320,7 @@ function X.buildPanel()
 	end
 	X.lblCraft = tSkills:AddLabel({ Text = "Craft: -" })
 	toggle(tSkills, "Craftar automaticamente", "t_AutoCraft", false, function(v) S.AutoCraft = v end)
-	toggle(tSkills, "Equipar melhores poderes automaticamente", "t_AutoEquip", false, function(v)
-		S.AutoEquip = v
-		X.equipSig = nil
-	end)
 	tSkills:AddButton({ Name = "Craftar agora", Callback = function() task.spawn(X.craftStep) end })
-	tSkills:AddButton({
-		Name = "Equipar melhores agora",
-		Callback = function() task.spawn(X.equipBest) end,
-	})
 
 	-- COMBATE
 	local tCombat = win:AddTab("Combate", "sword")
@@ -2130,9 +2331,15 @@ function X.buildPanel()
 	toggle(tCombat, "Empurrar alvo para o vazio", "t_PushEdges", true, function(v) CONFIG.PushEdges = v end)
 	toggle(tCombat, "Bloqueio inteligente", "t_AutoBlock", false, function(v) S.AutoBlock = v end)
 
+	local tRivals = win:AddTab("Rivals", "sword")
+	X.lblRivals = tRivals:AddLabel({ Text = "Rivals: -" })
+	toggle(tRivals, "Farm de Rivals", "t_RivalsFarm", false, function(v) S.RivalsFarm = v end)
+	drop(tRivals, "Modo", "d_RivalsMode", { "1v1", "2v2" }, "1v1", function(v) S.RivalsMode = v end)
+
 	-- VISUAL
 	local tView = win:AddTab("Visual", "eye")
 	toggle(tView, "Mostrar caixa do soco", "t_ShowBox", true, function(v) S.ShowBox = v end)
+	toggle(tView, "Mostrar cooldown do alvo", "t_ShowCd", true, function(v) S.ShowCd = v end)
 	toggle(tView, "Mostrar status na tela", "t_ShowHud", true, function(v)
 		if hudLabel then hudLabel.Visible = v end
 	end)
@@ -2267,7 +2474,13 @@ local function step(dt)
 	local fastCam = false
 	local useEdge = false
 
-	if not enteredPvP then
+	local rivalsIdle = S.RivalsFarm and player:GetAttribute("Duel") ~= true and player:GetAttribute("InArena") ~= true
+	if rivalsIdle then
+		status = "Rivals: aguardando"
+		flankMode = "-"
+		camTravel = false
+		checkStuck = false
+	elseif not enteredPvP then
 		status = "Indo p/ PvP"
 		wantSprint = true
 		camTravel = true
@@ -2291,7 +2504,7 @@ local function step(dt)
 			end
 		else
 			flankMode = "-"
-			if distPvP > CONFIG.PvPArrivalRadius and player:GetAttribute("InArena") ~= true then
+			if distPvP > CONFIG.PvPArrivalRadius and player:GetAttribute("InArena") ~= true and player:GetAttribute("Duel") ~= true then
 				status = "Voltando ao PvP"
 				wantSprint = true
 				camTravel = true
@@ -2445,6 +2658,8 @@ _G.__PvPBotStop = function()
 		rig.Hum:Move(Vector3.zero, false)
 	end
 	if hudGui then hudGui:Destroy() end
+	if X.cdGui then pcall(function() X.cdGui:Destroy() end) end
+	for _, w in pairs(X.wrapped) do pcall(function() w.mod.Cast = w.orig end) end
 	if X.win then
 		local w = X.win
 		X.win = nil
