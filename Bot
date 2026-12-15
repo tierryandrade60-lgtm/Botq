@@ -52,6 +52,7 @@ local S = {
 	DashGap = 16, BlockReady = 60, BlockAllCd = 95, -- probabilidades (%) de bloquear: valores iniciais não calibrados
 	TP = true, TN = true, Friends = true, Chosen = {}, Ignored = {}, Focus = {},
 }
+local K = {} -- constantes do jogo/ajuste (tabela única: evita o limite de 200 locais do Luau)
 local O = { m1 = CC.M1.Cooldown, m1f = CC.M1.FinisherCooldown, df = CC.Dash.Front.Cooldown, ds = CC.Dash.Side.Cooldown }
 local function cfg()
 	local k = S.M1Mul / 100
@@ -73,13 +74,13 @@ local function me()
 end
 -- velocidade horizontal suavizada por alvo (atualizada no scan). Evita a mira "pular" quando o alvo troca de lado no strafe.
 local vsm = setmetatable({}, { __mode = "k" })
-local LEAD_MAX = 9 -- antecipação máxima (studs) da mira em alvos em movimento
+K.LEAD_MAX = 9 -- antecipação máxima (studs) da mira em alvos em movimento
 local function tpos(m, lead) -- torso (como o jogo) + predição horizontal suavizada e limitada
 	local p, hr = m:FindFirstChild("Torso") or m:FindFirstChild("UpperTorso") or m:FindFirstChild("HumanoidRootPart"), m:FindFirstChild("HumanoidRootPart")
 	if p then
 		local v = vsm[m] or flat(hr and hr.AssemblyLinearVelocity or Vector3.zero)
 		local off = v * lead
-		if off.Magnitude > LEAD_MAX then off = off.Unit * LEAD_MAX end
+		if off.Magnitude > K.LEAD_MAX then off = off.Unit * K.LEAD_MAX end
 		return p.Position + off
 	end
 end
@@ -114,34 +115,34 @@ if not ctrl then note("Aviso", "PlayerModule/GetControls indisponível: dashes a
 
 ---------------------------------------------------------------- valores do jogo (lidos do config; reserva = valor do PvP Bot v13, não medido por mim)
 local function nOr(v, d) return type(v) == "number" and v or d end
-local DASH_DIST = nOr(CC.Dash.Front.Distance, 22)
-local DASH_SIDE = nOr(CC.Dash.Side.Distance, 16)
+K.DASH_DIST = nOr(CC.Dash.Front.Distance, 22)
+K.DASH_SIDE = nOr(CC.Dash.Side.Distance, 16)
 local HA = CC.Block and CC.Block.HalfAngle
-local BLOCK_COS = type(HA) == "number" and math.cos(math.rad(HA)) or 0.087
+K.BLOCK_COS = type(HA) == "number" and math.cos(math.rad(HA)) or 0.087
 local M1C = CC.M1
-local M1_REACH = M1C.HitboxOffset + M1C.HitboxSize.Z / 2 -- frente do hitbox do M1
-local M1_R = M1_REACH + 1                               -- alcance usado para decidir golpear/lutar
+K.M1_REACH = M1C.HitboxOffset + M1C.HitboxSize.Z / 2 -- frente do hitbox do M1
+K.M1_R = K.M1_REACH + 1                               -- alcance usado para decidir golpear/lutar
 -- caixa do M1 é HitboxSize centrada em HitboxOffset à frente do HRP (CombatController: GetPartBoundsInBox). Vertical: meia altura + 0.8 de folga
-local M1_HALFW, M1_HALFH = M1C.HitboxSize.X / 2 + 0.9, M1C.HitboxSize.Y / 2 + 0.8
-local M1_START = math.clamp(nOr(M1C.Startup, 0.18), 0, 0.3)
+K.M1_HALFW, K.M1_HALFH = M1C.HitboxSize.X / 2 + 0.9, M1C.HitboxSize.Y / 2 + 0.8
+K.M1_START = math.clamp(nOr(M1C.Startup, 0.18), 0, 0.3)
 S.Stand = math.clamp(M1C.HitboxOffset + 1, 2, 8)
 -- stun em cadeia e imunidade ao levantar (lidos do CombatConfig; o que o servidor faz com eles não foi verificado)
-local STUN_MAX = nOr(CC.Stun and CC.Stun.MaxChain, 3)
-local STUN_MEM = nOr(CC.Stun and CC.Stun.ChainMemory, 1.25)
-local GETUP = nOr(CC.Knockback and CC.Knockback.GetUpImmunity, 0.5)
-local COMBO_N, COMBO_RESET = nOr(M1C.Combo, 4), nOr(M1C.ComboReset, 1.1)
+K.STUN_MAX = nOr(CC.Stun and CC.Stun.MaxChain, 3)
+K.STUN_MEM = nOr(CC.Stun and CC.Stun.ChainMemory, 1.25)
+K.GETUP = nOr(CC.Knockback and CC.Knockback.GetUpImmunity, 0.5)
+K.COMBO_N, K.COMBO_RESET = nOr(M1C.Combo, 4), nOr(M1C.ComboReset, 1.1)
 -- verticalidade: JumpHeight do CombatConfig (7.2). Degrau alcançável com um pulo = JumpHeight - 0.7 (folga; não medido em jogo)
-local JUMP_MAX = nOr(CC.JumpHeight, 7.2) - 0.7
-local VERT_IN, VERT_OUT = M1_HALFH + 0.4, M1_HALFH - 0.6 -- histerese do desnível que ativa/desativa Subindo/Descendo (studs)
+K.JUMP_MAX = nOr(CC.JumpHeight, 7.2) - 0.7
+K.VERT_IN, K.VERT_OUT = K.M1_HALFH + 0.4, K.M1_HALFH - 0.6 -- histerese do desnível que ativa/desativa Subindo/Descendo (studs)
 
 -- Lobby/arena (coordenadas e raios do PvP Bot v13; fornecidos por você, não medidos por mim)
-local LOBBY_POS = Vector3.new(103.21614837646484, 702.91015625, -12304.90625)
-local PVP_POS = Vector3.new(98.5, 710.4000244140625, -12342.099609375)
-local LOBBY_R, LOBBY_MAXY, PVP_ARRIVE = 42, 706.0, 8
+K.LOBBY_POS = Vector3.new(103.21614837646484, 702.91015625, -12304.90625)
+K.PVP_POS = Vector3.new(98.5, 710.4000244140625, -12342.099609375)
+K.LOBBY_R, K.LOBBY_MAXY, K.PVP_ARRIVE = 42, 706.0, 8
 local function isInsideLobby(pos)
-	local d3 = (pos - LOBBY_POS).Magnitude
-	local d2 = (flat(pos) - flat(LOBBY_POS)).Magnitude
-	return d3 <= LOBBY_R or (d2 <= LOBBY_R + 8 and pos.Y <= LOBBY_MAXY)
+	local d3 = (pos - K.LOBBY_POS).Magnitude
+	local d2 = (flat(pos) - flat(K.LOBBY_POS)).Magnitude
+	return d3 <= K.LOBBY_R or (d2 <= K.LOBBY_R + 8 and pos.Y <= K.LOBBY_MAXY)
 end
 
 ---------------------------------------------------------------- alvos
@@ -190,7 +191,7 @@ local function scan(r, maxd) -- inimigos válidos (mesmas regras de canPunch do 
 				else ok = S.TN and isNpc(m) end
 				if ok then
 					out[#out + 1] = { m = m, h = h, r = hr, d = d,
-						hit = not rg and now >= (ragEnd[m] or -1e9) + GETUP -- espera a imunidade ao levantar
+						hit = not rg and now >= (ragEnd[m] or -1e9) + K.GETUP -- espera a imunidade ao levantar
 							and (m:GetAttribute("Immune") ~= true or m:GetAttribute("Countering") == true)
 							and m:GetAttribute("Countering") ~= true } -- Anti-Counter: não bate em quem está em Counter
 				end
@@ -219,9 +220,9 @@ local function isFocus(e) -- jogador marcado em "Focar primeiro"
 	local p = Players:GetPlayerFromCharacter(e.m)
 	return p ~= nil and (S.Focus[lbl(p)] == true or S.Focus[p.Name] == true)
 end
-local HELD = { "Ragdolled", "Frozen", "Iced", "Encased", "Stunned" }
+K.HELD = { "Ragdolled", "Frozen", "Iced", "Encased", "Stunned" }
 local function heldDown(m) -- ragdoll/preso/atordoado: não revida
-	for _, a in HELD do if m:GetAttribute(a) == true then return true end end
+	for _, a in K.HELD do if m:GetAttribute(a) == true then return true end end
 	return false
 end
 -- score menor = melhor. Distância + vida + desnível (alvo em outro nível é mais caro de alcançar e não leva poder)
@@ -386,9 +387,9 @@ local function updRay(now)
 	for h in Hums do local m = h.Parent if m then l[#l + 1] = m end end
 	rayP.FilterDescendantsInstances = l
 end
-local VOID_DROP = 24 -- queda máxima aceitável sob um ponto (studs; valor inicial não calibrado)
-local function groundAt(p) -- há chão colidível sob p (a menos de VOID_DROP do pé)? Parte de 4 studs acima, para pegar plataformas mais altas
-	return WS:Raycast(Vector3.new(p.X, p.Y + 4, p.Z), Vector3.new(0, -(4 + 3 + VOID_DROP), 0), rayP) ~= nil
+K.VOID_DROP = 24 -- queda máxima aceitável sob um ponto (studs; valor inicial não calibrado)
+local function groundAt(p) -- há chão colidível sob p (a menos de K.VOID_DROP do pé)? Parte de 4 studs acima, para pegar plataformas mais altas
+	return WS:Raycast(Vector3.new(p.X, p.Y + 4, p.Z), Vector3.new(0, -(4 + 3 + K.VOID_DROP), 0), rayP) ~= nil
 end
 local function groundBelow(p) -- ponto de chão sob p (até 300 studs), ou nil
 	local r = WS:Raycast(p + Vector3.new(0, 1, 0), Vector3.new(0, -300, 0), rayP)
@@ -532,9 +533,9 @@ local function dashReady(kind, now)
 end
 local function dashKindOf(dir, fwd)
 	local dt = dir:Dot(fwd)
-	if dt >= 0.6 then return "front", DASH_DIST end
-	if dt <= -0.6 then return "back", DASH_SIDE end
-	return "side", DASH_SIDE
+	if dt >= 0.6 then return "front", K.DASH_DIST end
+	if dt <= -0.6 then return "back", K.DASH_SIDE end
+	return "side", K.DASH_SIDE
 end
 -- kind: front | back | side; dir = direção real de deslocamento (plano). A câmera é girada só durante a chamada.
 local function doDash(kind, dir, now)
@@ -657,7 +658,7 @@ local function allOnCd() -- todos os poderes equipados em cooldown?
 	end
 	return n > 0
 end
-local WAIT_RELAX, WAIT_SKIP = 0.8, 2.0
+K.WAIT_RELAX, K.WAIT_SKIP = 0.8, 2.0
 -- Todos os slots equipados são usados. Cura e reativa saem quando a situação pede (fora da ordem).
 -- Ordem ligada: 1 > 2 > 3 (espera a vez; relaxa alcance/LoS após 0.8s e pula após 2s sem conseguir). Desligada: aleatório entre os prontos.
 local function botCast(c, r, T, x, now)
@@ -696,7 +697,7 @@ local function botCast(c, r, T, x, now)
 		if #cand > 0 then seq.wait = 0
 		elseif canWait and #ready > 0 then
 			if seq.wait == 0 then seq.wait = now end
-			if now - seq.wait > WAIT_RELAX then
+			if now - seq.wait > K.WAIT_RELAX then
 				x.force = true
 				for _, e in ready do if eligible(e.p, x) then cand[#cand + 1] = e end end
 				x.force = false
@@ -717,8 +718,8 @@ local function botCast(c, r, T, x, now)
 	if not ok and canWait then
 		if seq.wait == 0 then seq.wait = now end
 		local w = now - seq.wait
-		if w > WAIT_RELAX then x.force = true ok = eligible(cur.p, x) x.force = false end
-		if not ok and w > WAIT_SKIP then nextSlot() end
+		if w > K.WAIT_RELAX then x.force = true ok = eligible(cur.p, x) x.force = false end
+		if not ok and w > K.WAIT_SKIP then nextSlot() end
 	end
 	if ok and useId(cur.id, cur.cf, cur.p, r, T, now) then nextSlot() return true end
 	return false
@@ -735,11 +736,11 @@ end
 
 ---------------------------------------------------------------- Bot: seleção de alvo
 -- Alvo travado: o Bot segue o mesmo jogador até o fim. Só larga quando ele morre/fica inválido (lobby, filtro, ForceField),
--- é marcado como inalcançável, ou fica além de S.Leash por mais de LEASH_GRACE s (ou além de 1.5x S.Leash na hora).
+-- é marcado como inalcançável, ou fica além de S.Leash por mais de K.LEASH_GRACE s (ou além de 1.5x S.Leash na hora).
 -- Ao largar, vai para o melhor candidato (score: distância, vida, desnível), preferindo quem está dentro do S.Leash.
 -- Se não houver ninguém melhor, continua no alvo atual. Quem chega perto durante a perseguição não troca o alvo.
 local lockT, chaseAt, chaseRef, chaseRefD, farSince = nil, 0, nil, 0, nil
-local LEASH_GRACE = 1.2
+K.LEASH_GRACE = 1.2
 local function bestOf(lst, r, now, skip) -- score + 1000 para quem está além do S.Leash (ignorados já levam +1000 no scoreOf)
 	local best, bs
 	for _, e in lst do
@@ -767,7 +768,7 @@ local function chooseTarget(lst, r, now)
 	local far = cur.d > S.Leash
 	if far then farSince = farSince or now else farSince = nil end
 	local ignored = (ignoreUntil[cur.m] or 0) > now
-	if ignored or (far and (cur.d > S.Leash * 1.5 or now - farSince >= LEASH_GRACE)) then
+	if ignored or (far and (cur.d > S.Leash * 1.5 or now - farSince >= K.LEASH_GRACE)) then
 		local alt, as = bestOf(lst, r, now, cur.m)
 		if alt and as < 1000 then return lockOn(alt, now) end -- só troca por quem está perto e alcançável
 	end
@@ -792,24 +793,24 @@ local function inBox(r, pos)
 	local rf = flat(rel)
 	local along = rf:Dot(look)
 	local lat = (rf - look * along).Magnitude
-	return along >= -0.5 and along <= M1_REACH + 0.8 and lat <= M1_HALFW and math.abs(rel.Y) <= M1_HALFH
+	return along >= -0.5 and along <= K.M1_REACH + 0.8 and lat <= K.M1_HALFW and math.abs(rel.Y) <= K.M1_HALFH
 end
 
--- Anti-stun: conta meus M1 que provavelmente conectaram no mesmo alvo (cada um atordoa). Com STUN_MAX seguidos dentro de STUN_MEM,
+-- Anti-stun: conta meus M1 que provavelmente conectaram no mesmo alvo (cada um atordoa). Com K.STUN_MAX seguidos dentro de K.STUN_MEM,
 -- assume que o próximo não atordoa mais: o Bot para de insistir no M1 e usa poder ou dash lateral. O finisher (último do combo) é liberado.
 local chain = { m = nil, n = 0, last = -1e9, idx = 0, at = -1e9 }
 local function onSwing(r, T, idx, now)
 	chain.idx, chain.at = idx, now
-	local aim = T.hit and tpos(T.m, M1_START)
+	local aim = T.hit and tpos(T.m, K.M1_START)
 	if not (aim and inBox(r, aim)) then return end
-	if chain.m ~= T.m or now - chain.last > STUN_MEM then chain.m, chain.n = T.m, 0 end
+	if chain.m ~= T.m or now - chain.last > K.STUN_MEM then chain.m, chain.n = T.m, 0 end
 	chain.n += 1
 	chain.last = now
 end
 local function stunSpent(T, now)
-	if not (chain.m == T.m and chain.n >= STUN_MAX and now - chain.last <= STUN_MEM) then return false end
-	local nxt = (now - chain.at > COMBO_RESET) and 1 or chain.idx % COMBO_N + 1
-	return nxt ~= COMBO_N
+	if not (chain.m == T.m and chain.n >= K.STUN_MAX and now - chain.last <= K.STUN_MEM) then return false end
+	local nxt = (now - chain.at > K.COMBO_RESET) and 1 or chain.idx % K.COMBO_N + 1
+	return nxt ~= K.COMBO_N
 end
 
 local hl = Instance.new("Highlight")
@@ -832,7 +833,7 @@ local function tick(c, h, r, now)
 		local a = pick(list, S.AuraR, true)
 		if a then wantPunch = true if S.AuraFace then setFace(a.m, 0.12) end end
 	end
-	if S.M1 then wantPunch = wantPunch or not S.M1Near or pick(list, M1_R, true) ~= nil end
+	if S.M1 then wantPunch = wantPunch or not S.M1Near or pick(list, K.M1_R, true) ~= nil end
 
 	local kind, th
 	if doBlk or doDodge or bot or S.Skills then kind, th = threats(r, list) end
@@ -867,7 +868,7 @@ local function tick(c, h, r, now)
 				local sg = math.random() < 0.5 and 1 or -1
 				for _, k in { sg, -sg } do
 					local sd = side * k
-					if dashClear(pos, sd, DASH_SIDE) then dashDec = { "side", sd } break end
+					if dashClear(pos, sd, K.DASH_SIDE) then dashDec = { "side", sd } break end
 				end
 				if dashDec then setFace(th.m, 0.3) end
 			end
@@ -894,14 +895,14 @@ local function tick(c, h, r, now)
 		local ady = math.abs(T.r.Position.Y - pos.Y)
 		local m = B.mode
 		-- esquiva ao tomar dano
-		if not dashDec and canDash and now - hurtAt <= 0.3 and T.d <= M1_R + 3 and dashReady("side", now) then
+		if not dashDec and canDash and now - hurtAt <= 0.3 and T.d <= K.M1_R + 3 and dashReady("side", now) then
 			local sd = safeUnit(B.right * B.sideToward)
-			if sd ~= Vector3.zero and dashClear(pos, sd, DASH_SIDE) then dashDec = { "side", sd } hurtAt = -1e9 end
+			if sd ~= Vector3.zero and dashClear(pos, sd, K.DASH_SIDE) then dashDec = { "side", sd } hurtAt = -1e9 end
 		end
 		-- dash recuando
 		if not dashDec and canDash and m == "Recuando" and T.d < 14 and dashReady("side", now) then
 			local bd = safeUnit(-B.fwd)
-			if bd ~= Vector3.zero and dashClear(pos, bd, DASH_SIDE) then dashDec = { "back", bd } end
+			if bd ~= Vector3.zero and dashClear(pos, bd, K.DASH_SIDE) then dashDec = { "back", bd } end
 		end
 		-- dash para as costas do alvo (só no mesmo nível: o dash é horizontal)
 		if not dashDec and canDash and m ~= "Recuando" and m ~= "Aguardando" and T.hit and not B.onWanted and B.los and ady <= 5 then
@@ -919,19 +920,19 @@ local function tick(c, h, r, now)
 		if not dashDec and canDash and m == "Perseguindo" and B.mv.Magnitude > 0.3 and T.d >= S.DashGap and T.d <= 120
 			and ady <= 5 and dashReady("front", now) then
 			local dd = safeUnit(flat(B.mv))
-			local dlen = math.min(DASH_DIST, T.d + 2)
+			local dlen = math.min(K.DASH_DIST, T.d + 2)
 			if dd:Dot(B.goalDir) >= 0.7 and dashClear(pos, dd, dlen) then dashDec = { "front", dd } end
 		end
 		-- anti-stun: sem poder de ataque pronto, sai de lado em vez de insistir no M1
-		if not dashDec and spent and canDash and T.d <= M1_R + 3 and dashReady("side", now) and not attackReady(x) then
+		if not dashDec and spent and canDash and T.d <= K.M1_R + 3 and dashReady("side", now) and not attackReady(x) then
 			local sd = safeUnit(B.right * B.sideToward)
-			if sd ~= Vector3.zero and dashClear(pos, sd, DASH_SIDE) then dashDec = { "side", sd } end
+			if sd ~= Vector3.zero and dashClear(pos, sd, K.DASH_SIDE) then dashDec = { "side", sd } end
 		end
 		if dashDec then doDash(dashDec[1], dashDec[2], now) end
 
 		-- M1: só com o alvo dentro da caixa do soco e sem block inimigo à frente
 		if T.hit and not spent and not B.frontBlocked and not Shared.Incapacitated(c) then
-			local aim = tpos(T.m, M1_START)
+			local aim = tpos(T.m, K.M1_START)
 			if aim and inBox(r, aim) then wantPunch = true end
 		end
 		if now < blockUntil then wantPunch = false end
@@ -950,18 +951,18 @@ local function tick(c, h, r, now)
 end
 
 ---------------------------------------------------------------- movimento do Bot (todo frame)
--- sem alvo: depois de morrer/nascer no lobby vai até PVP_POS para entrar na arena; já no PvP sem alvo, volta para PVP_POS
+-- sem alvo: depois de morrer/nascer no lobby vai até K.PVP_POS para entrar na arena; já no PvP sem alvo, volta para K.PVP_POS
 local function botTravel(c, h, r, dt)
 	local now = os.clock()
 	local inArena = LP:GetAttribute("InArena") == true
-	local dist = (r.Position - PVP_POS).Magnitude
-	if inArena or dist <= PVP_ARRIVE or not isInsideLobby(r.Position) then entered = true end
+	local dist = (r.Position - K.PVP_POS).Magnitude
+	if inArena or dist <= K.PVP_ARRIVE or not isInsideLobby(r.Position) then entered = true end
 	B.trip = false
 	if LP:GetAttribute("Duel") == true or Shared.Incapacitated(c) then B.mode = "Sem alvo" return end
-	if not entered or (dist > PVP_ARRIVE and not inArena) then
+	if not entered or (dist > K.PVP_ARRIVE and not inArena) then
 		updRay(now)
 		B.mode, B.trip = entered and "Voltando ao PvP" or "Indo p/ PvP", true
-		local mv = steer(r, h, PVP_POS, now)
+		local mv = steer(r, h, K.PVP_POS, now)
 		if mv.Magnitude > 0.3 then
 			if now - (B.obsAt or 0) >= 0.08 then
 				B.obsAt = now
@@ -1005,20 +1006,20 @@ local function botMove(dt)
 	local airE = e.h.FloorMaterial == Enum.Material.Air -- alvo no ar (pulo/knockback): não é "outro nível", é trajetória
 	local airMe = h.FloorMaterial == Enum.Material.Air
 	local ev = vsm[e.m] or flat(hr.AssemblyLinearVelocity)
-	local lead = M1_START -- perto: mira onde o alvo estará no golpe; longe: intercepta (tempo até alcançar, limitado a 0.5 s)
-	if fdist > M1_R + 3 then
+	local lead = K.M1_START -- perto: mira onde o alvo estará no golpe; longe: intercepta (tempo até alcançar, limitado a 0.5 s)
+	if fdist > K.M1_R + 3 then
 		local spd = math.max(flat(r.AssemblyLinearVelocity).Magnitude, 16)
-		lead += (math.min(fdist / spd, 0.5) * 0.8 - M1_START) * math.clamp((fdist - M1_R - 3) / 8, 0, 1)
+		lead += (math.min(fdist / spd, 0.5) * 0.8 - K.M1_START) * math.clamp((fdist - K.M1_R - 3) / 8, 0, 1)
 	end
 	local off = Vector3.new(ev.X, 0, ev.Z) * lead
-	if off.Magnitude > LEAD_MAX then off = off.Unit * LEAD_MAX end
+	if off.Magnitude > K.LEAD_MAX then off = off.Unit * K.LEAD_MAX end
 	local aimPos = ep + off
 	local fwd = safeUnit(flat(aimPos - pos), flat(r.CFrame.LookVector))
 	local right = fwd:Cross(Vector3.yAxis)
 	local casting = now < castUntil
 
 	-- nível vertical com histerese: alvo APOIADO em outro nível (não no ar) por 0,2 s entra em Subindo/Descendo; volta ao normal após 0,1 s
-	local wantV = (not airE) and ady > (B.vert and VERT_OUT or VERT_IN)
+	local wantV = (not airE) and ady > (B.vert and K.VERT_OUT or K.VERT_IN)
 	if wantV ~= B.vert then
 		if B.vertAt == 0 then B.vertAt = now end
 		if now - B.vertAt >= (wantV and 0.2 or 0.1) then B.vert, B.vertAt = wantV, 0 end
@@ -1039,7 +1040,7 @@ local function botMove(dt)
 	local eLook = safeUnit(flat(hr.CFrame.LookVector), -fwd)
 	local toMe = safeUnit(flat(pos - ep), -fwd)
 	local frontBlocked = false
-	if e.m:GetAttribute("Blocking") == true then frontBlocked = eLook:Dot(toMe) >= BLOCK_COS - 0.12 end
+	if e.m:GetAttribute("Blocking") == true then frontBlocked = eLook:Dot(toMe) >= K.BLOCK_COS - 0.12 end
 	local dirWant = -eLook
 	local sideToward = (toMe:Cross(Vector3.yAxis):Dot(dirWant) >= 0) and -1 or 1
 	-- lado do flanco travado por 0,7 s (o valor geométrico oscila quando o alvo gira e fazia o Bot ir e voltar)
@@ -1060,7 +1061,7 @@ local function botMove(dt)
 		local ang = math.atan2(toMe:Cross(dirWant).Y, toMe:Dot(dirWant))
 		local lim = math.rad(40)
 		local nd = CFrame.Angles(0, math.clamp(ang, -lim, lim), 0):VectorToWorldSpace(toMe)
-		local rr = math.max(fdist * 0.8, M1_R)
+		local rr = math.max(fdist * 0.8, K.M1_R)
 		goal = Vector3.new(ep.X + nd.X * rr, aimPos.Y, ep.Z + nd.Z * rr)
 	end
 	local goalDir = safeUnit(flat(goal - pos), fwd)
@@ -1075,8 +1076,8 @@ local function botMove(dt)
 		mode, chasing = lvl > 0 and "Subindo" or "Descendo", true
 		mv = steer(r, h, dest, now)
 		-- alvo num degrau/plataforma baixa logo à frente: pula para subir (JumpHeight do CombatConfig)
-		if lvl > 0 and lvl <= JUMP_MAX and fdist <= 7 and not airMe then jumpNow(h, now) end
-	elseif fdist > M1_R + 2 or ady > 7 then
+		if lvl > 0 and lvl <= K.JUMP_MAX and fdist <= 7 and not airMe then jumpNow(h, now) end
+	elseif fdist > K.M1_R + 2 or ady > 7 then
 		mode, chasing = "Perseguindo", true
 		mv = steer(r, h, goal, now)
 	elseif frontBlocked then
@@ -1084,7 +1085,7 @@ local function botMove(dt)
 		mv = safeUnit(fwd * 0.1 + right * fside)
 	else
 		mode = immune and "Aguardando" or "Lutando"
-		local ideal = math.clamp(S.Stand + B.bias, 3, M1_R - 1.5)
+		local ideal = math.clamp(S.Stand + B.bias, 3, K.M1_R - 1.5)
 		local radial = math.clamp((fdist - ideal) / 2.5, -1, 1)
 		local sign, lat
 		if onWanted or immune then sign, lat = B.strafe, 0.3
@@ -1092,7 +1093,7 @@ local function botMove(dt)
 		if casting then lat = 0 end -- lançando poder: não anda de lado (a mira não escapa do alvo)
 		mv = fwd * radial + right * sign * lat
 		if mv.Magnitude > 1 then mv = mv.Unit end
-		chk = fdist > M1_R
+		chk = fdist > K.M1_R
 	end
 
 	-- desiste de alvo que não consegue alcançar (sem progresso por 3 s, em qualquer tipo de perseguição, inclusive vertical)
@@ -1150,10 +1151,10 @@ conn(RS.Heartbeat, function(dt)
 	local fhr = F.m and now < F.t and F.m.Parent and c:GetAttribute("Ragdolled") ~= true and F.m:FindFirstChild("HumanoidRootPart")
 	if fhr then
 		if not autoRot and not (h.CameraOffset.X > 0.1) then h.AutoRotate = false autoRot = true end
-		local lead = F.lead or ((S.Bot and Tg and Tg.m == F.m) and M1_START or 0)
+		local lead = F.lead or ((S.Bot and Tg and Tg.m == F.m) and K.M1_START or 0)
 		local v = vsm[F.m] or flat(fhr.AssemblyLinearVelocity)
 		local off = v * lead
-		if off.Magnitude > LEAD_MAX then off = off.Unit * LEAD_MAX end
+		if off.Magnitude > K.LEAD_MAX then off = off.Unit * K.LEAD_MAX end
 		face(r, fhr.Position + off)
 	elseif autoRot then h.AutoRotate = true autoRot = false end
 	setPunch(wantPunch)
@@ -1272,6 +1273,7 @@ do
 	end)
 end
 ---------------------------------------------------------------- interface (Rayfield)
+local function buildUI() -- função própria: o limite de 200 locais do Luau vale por função
 local Win = Rayfield:CreateWindow({ Name = "AutoFight", LoadingTitle = "AutoFight", LoadingSubtitle = "Rayfield • mobile",
 	ConfigurationSaving = { Enabled = false }, KeySystem = false, DisableRayfieldPrompts = true, DisableBuildWarnings = true })
 local function tog(tab, name, key, cb)
@@ -1365,6 +1367,8 @@ end })
 t5:CreateButton({ Name = "Descarregar script", Callback = function() if G.AF_STOP then G.AF_STOP() end end })
 
 b.Activated:Connect(function() pcall(function() Rayfield:SetVisibility(not Rayfield:IsVisible()) end) end)
+end
+buildUI()
 
 ---------------------------------------------------------------- limpeza
 G.AF_STOP = function()
