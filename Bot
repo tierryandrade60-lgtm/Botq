@@ -133,7 +133,10 @@ K.GETUP = nOr(CC.Knockback and CC.Knockback.GetUpImmunity, 0.5)
 K.COMBO_N, K.COMBO_RESET = nOr(M1C.Combo, 4), nOr(M1C.ComboReset, 1.1)
 -- verticalidade: JumpHeight do CombatConfig (7.2). Degrau alcançável com um pulo = JumpHeight - 0.7 (folga; não medido em jogo)
 K.JUMP_MAX = nOr(CC.JumpHeight, 7.2) - 0.7
-K.VERT_IN, K.VERT_OUT = K.M1_HALFH + 0.4, K.M1_HALFH - 0.6 -- histerese do desnível que ativa/desativa Subindo/Descendo (studs)
+-- BodyBlockController (lido do código do jogo): a cada PreSimulation, com jogadores da arena/duelo ou bonecos a menos de Radius (horizontal) e |ΔY| <= Height,
+-- ele empurra o meu CFrame para fora e remove a componente da minha velocidade que aponta para eles. Parado a folga é Radius - IdleSlack.
+K.BB_R, K.BB_H = nOr(CC.BodyBlock and CC.BodyBlock.Radius, 2.4), nOr(CC.BodyBlock and CC.BodyBlock.Height, 4.5)
+K.VERT_IN, K.VERT_OUT = math.max(K.M1_HALFH + 0.4, K.BB_H + 0.2), K.M1_HALFH - 0.6 -- histerese do desnível que ativa/desativa Subindo/Descendo (studs)
 
 -- Lobby/arena (coordenadas e raios do PvP Bot v13; fornecidos por você, não medidos por mim)
 K.LOBBY_POS = Vector3.new(103.21614837646484, 702.91015625, -12304.90625)
@@ -912,7 +915,7 @@ local function tick(c, h, r, now)
 			if Lv > 1 then
 				local vd = v.Unit
 				local dk, L = dashKindOf(vd, B.fwd)
-				if dashReady(dk, now) and Lv >= L * 0.7 and Lv <= L * 1.15 and segDist(flat(pos), flat(P), flat(B.ep)) >= 3.6
+				if dashReady(dk, now) and Lv >= L * 0.7 and Lv <= L * 1.15 and segDist(flat(pos), flat(P), flat(B.ep)) >= K.BB_R + 1.2
 					and dashClear(pos, vd, Lv) then dashDec = { dk, vd } end
 			end
 		end
@@ -1085,7 +1088,7 @@ local function botMove(dt)
 		mv = safeUnit(fwd * 0.1 + right * fside)
 	else
 		mode = immune and "Aguardando" or "Lutando"
-		local ideal = math.clamp(S.Stand + B.bias, 3, K.M1_R - 1.5)
+		local ideal = math.clamp(S.Stand + B.bias, K.BB_R + 0.6, K.M1_R - 1.5)
 		local radial = math.clamp((fdist - ideal) / 2.5, -1, 1)
 		local sign, lat
 		if onWanted or immune then sign, lat = B.strafe, 0.3
@@ -1119,7 +1122,8 @@ local function botMove(dt)
 			mv = safe
 		end
 	end
-	-- obstáculos e travamento
+	-- obstáculos e travamento (colado no alvo dentro do raio do BodyBlock o empurrão é do jogo, não é travamento)
+	if fdist < K.BB_R + 0.8 and ady <= K.BB_H then chk = false end
 	if mv.Magnitude > 0.3 and chk then
 		if now - (B.obsAt or 0) >= 0.08 then
 			B.obsAt = now
