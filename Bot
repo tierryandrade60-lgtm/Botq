@@ -1,12 +1,12 @@
---[[ AutoFight v4 • Rayfield (mobile) • usa a API dos módulos do próprio jogo
-Mudanças da v4 (Bot):
- • Poderes só são usados com o alvo no MESMO NÍVEL (diferença de altura Y limitada pela hitbox do poder, checada agora e prevista
-   para o fim do startup). Poderes do jogo disparam na horizontal (Dir sem componente Y), então fora desse limite eles erram.
- • Perseguição vertical: modos "Subindo"/"Descendo" com histerese, pulo em degrau, caminho até o ponto de chão do alvo e
-   interceptação do ponto de pouso quando o alvo está no ar.
- • O Bot ignora NPCs e só luta contra jogadores (as regras da aba Alvos continuam valendo).
- • Funções do Bot agora são fixas e integradas (anti-stun, anti-counter, executar alvo fraco, evitar vazio, dash, flanco, recuo,
-   esquiva, bloqueio, pathfinding, câmera, highlight). O único ajuste que sobrou é "Poderes em ordem".
+--[[ AutoFight v5 • Rayfield (mobile) • usa a API dos módulos do próprio jogo
+Novidades da v5 (sobre a v4):
+ • ESP de estado (toggle): BillboardGui sobre cada lutador com Stun / Ragdoll / Imune / Counter e contagem regressiva em tempo real (0.01 s).
+   O jogo só expõe booleans (Stunned, Ragdolled, Immune); o tempo restante é ESTIMADO a partir da borda do atributo + CombatConfig.
+ • Farm de Hits em grupo (toggle): posiciona o personagem (andando, sem teleporte) e a direção para que o maior número de alvos fique na caixa
+   7x7x7 do M1 a cada golpe. Mostra no diagnóstico quantos alvos foram previstos por golpe vs. o ganho real da stat Hits.
+ • Bot, poder encaixado no stun: depois de um M1 que atordoou o alvo (Stun.Time), lança o poder cujo startup + voo + ping cabe na janela.
+ • Bot, poder cronometrado no ragdoll: após o finisher, prevê o ponto de pouso, espera lá e dispara para o impacto cair no fim da imunidade ao levantar.
+ • Valores marcados "não calibrado" são palpites iniciais; o que o servidor valida (multi-hit, tempos) NÃO foi verificado.
 Requer: executor Luau com require() de ModuleScript, loadstring e HttpGet.
 Módulos usados: CombatController, AbilityController, CombatConfig, CombatShared, AbilityConfig, HotbarAPI. ]]
 local G = (getgenv and getgenv()) or _G
@@ -51,8 +51,10 @@ local S = {
 	Leash = 90, -- distância para largar o alvo (valor inicial não calibrado: tamanho da arena desconhecido)
 	DashGap = 16, BlockReady = 60, BlockAllCd = 95, -- probabilidades (%) de bloquear: valores iniciais não calibrados
 	TP = true, TN = true, Friends = true, Chosen = {}, Ignored = {}, Focus = {},
+	StateESP = false, EspR = 120, -- ESP de estado
+	Group = false, GroupR = 45, GroupMin = 2, -- farm de hits em grupo
 }
-local K = {} -- constantes do jogo/ajuste (tabela única: evita o limite de 200 locais do Luau)
+local K = {} -- constantes do jogo/ajuste e funções novas (tabela única: evita o limite de 200 locais do Luau)
 local O = { m1 = CC.M1.Cooldown, m1f = CC.M1.FinisherCooldown, df = CC.Dash.Front.Cooldown, ds = CC.Dash.Side.Cooldown }
 local function cfg()
 	local k = S.M1Mul / 100
@@ -129,7 +131,13 @@ S.Stand = math.clamp(M1C.HitboxOffset + 1, 2, 8)
 -- stun em cadeia e imunidade ao levantar (lidos do CombatConfig; o que o servidor faz com eles não foi verificado)
 K.STUN_MAX = nOr(CC.Stun and CC.Stun.MaxChain, 3)
 K.STUN_MEM = nOr(CC.Stun and CC.Stun.ChainMemory, 1.25)
+K.STUN_TIME = nOr(CC.Stun and CC.Stun.Time, 0.65)
 K.GETUP = nOr(CC.Knockback and CC.Knockback.GetUpImmunity, 0.5)
+K.NRM_RAG = nOr(CC.Knockback and CC.Knockback.Ragdoll, 1.1)
+K.FIN_RAG = nOr(CC.Knockback and CC.Knockback.FinisherRagdoll, 1.5)
+-- limiar de velocidade horizontal logo após o ragdoll para classificar "finisher" (média entre o knockback normal e o do finisher)
+K.FIN_SPEED = (nOr(CC.Knockback and CC.Knockback.Horizontal, 32) + nOr(CC.Knockback and CC.Knockback.FinisherHorizontal, 72)) / 2
+K.M1_DMG = nOr(M1C.Damage, 7)
 K.COMBO_N, K.COMBO_RESET = nOr(M1C.Combo, 4), nOr(M1C.ComboReset, 1.1)
 -- verticalidade: JumpHeight do CombatConfig (7.2). Degrau alcançável com um pulo = JumpHeight - 0.7 (folga; não medido em jogo)
 K.JUMP_MAX = nOr(CC.JumpHeight, 7.2) - 0.7
@@ -137,6 +145,7 @@ K.JUMP_MAX = nOr(CC.JumpHeight, 7.2) - 0.7
 -- ele empurra o meu CFrame para fora e remove a componente da minha velocidade que aponta para eles. Parado a folga é Radius - IdleSlack.
 K.BB_R, K.BB_H = nOr(CC.BodyBlock and CC.BodyBlock.Radius, 2.4), nOr(CC.BodyBlock and CC.BodyBlock.Height, 4.5)
 K.VERT_IN, K.VERT_OUT = math.max(K.M1_HALFH + 0.4, K.BB_H + 0.2), K.M1_HALFH - 0.6 -- histerese do desnível que ativa/desativa Subindo/Descendo (studs)
+K.BOX_PAD = 0.5 -- folga (studs) ao contar um alvo dentro da caixa do M1 no farm em grupo (o jogo usa partes que tocam a caixa; não calibrado)
 
 -- Lobby/arena (coordenadas e raios do PvP Bot v13; fornecidos por você, não medidos por mim)
 K.LOBBY_POS = Vector3.new(103.21614837646484, 702.91015625, -12304.90625)
@@ -173,6 +182,66 @@ local function allowedP(p) -- "nunca lutar contra" vence; lista "só contra" vaz
 	if next(S.Chosen) ~= nil then return S.Chosen[lbl(p)] == true or S.Chosen[p.Name] == true end
 	return true
 end
+
+---------------------------------------------------------------- rastreio de estado (Stunned / Ragdolled / Immune) por lutador
+-- Os atributos são booleans: o tempo restante é estimado pelo instante em que o cliente viu a borda do atributo (já atrasado pela latência).
+-- chain: meus M1 que provavelmente conectaram no mesmo alvo (declarado aqui porque o rastreio o consulta; usado pelo anti-stun mais abaixo)
+local chain = { m = nil, n = 0, last = -1e9, idx = 0, at = -1e9 }
+K.ST = setmetatable({}, { __mode = "k" }) -- modelo -> { stunAt, stunM1, ragAt, ragStart, ragEnd, dur, exact, fin, immAt, cs = {conexões} }
+function K.watch(m)
+	if K.ST[m] or m == LP.Character then return end
+	local s = { cs = {}, vmax = 0 }
+	K.ST[m] = s
+	local function onAttr(name)
+		local v = m:GetAttribute(name) == true
+		local now = os.clock()
+		if name == "Stunned" then
+			if v then
+				s.stunAt = now
+				-- janela de stun conhecida só quando o meu M1 acabou de conectar neste alvo (stun vindo de poder tem duração desconhecida)
+				s.stunM1 = chain.m == m and now - chain.last <= 0.7
+			else s.stunAt, s.stunM1 = nil, false end
+		elseif name == "Ragdolled" then
+			if v then
+				s.ragAt, s.ragStart, s.ragEnd, s.dur, s.fin, s.vmax, s.needV = now, now, nil, nil, false, 0, true
+				s.exact = chain.m == m and chain.idx == K.COMBO_N and now - chain.at <= 0.7 -- meu finisher: duração = FinisherRagdoll do config
+			else s.ragAt, s.ragEnd = nil, now end
+		else
+			if v then s.immAt = now else s.immAt = nil end
+		end
+	end
+	for _, name in { "Stunned", "Ragdolled", "Immune" } do
+		s.cs[#s.cs + 1] = m:GetAttributeChangedSignal(name):Connect(function() onAttr(name) end)
+		if m:GetAttribute(name) == true then onAttr(name) end -- já ativo ao começar a observar: instante aproximado
+	end
+end
+K.sweepAt = 0
+function K.sweep(now) -- passa a observar todo lutador novo (0.5 s)
+	if now - K.sweepAt < 0.5 then return end
+	K.sweepAt = now
+	for h in Hums do
+		local m = h.Parent
+		if m and not K.ST[m] then K.watch(m) end
+	end
+end
+function K.track(now) -- classifica o ragdoll (finisher ou não) pela velocidade horizontal nos primeiros 0.15 s
+	for m, s in K.ST do
+		if s.needV then
+			if not (s.ragAt and m.Parent) then s.needV = false
+			else
+				local hr = m:FindFirstChild("HumanoidRootPart")
+				if hr then s.vmax = math.max(s.vmax, flat(hr.AssemblyLinearVelocity).Magnitude) end
+				if now - s.ragAt >= 0.15 then
+					s.needV = false
+					s.fin = s.vmax >= K.FIN_SPEED
+					s.dur = (s.exact or s.fin) and K.FIN_RAG or K.NRM_RAG
+				end
+			end
+		end
+	end
+end
+onStop(function() for _, s in K.ST do for _, c in s.cs do pcall(c.Disconnect, c) end end end)
+
 local ragEnd, wasRag = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" }) -- quando o ragdoll de cada alvo terminou
 local function scan(r, maxd) -- inimigos válidos (mesmas regras de canPunch do jogo + time/ForceField/RivalsMate do PvP Bot v13)
 	local out, inArena, now = {}, LP:GetAttribute("InArena") == true, os.clock()
@@ -326,7 +395,8 @@ local function plan(id, c)
 		dmg = type(c.Damage) == "number" and c.Damage or nil, -- só o campo Damage (os outros "...Damage" são parciais)
 		min = (c.Distance or c.Flight or (c.Speed and c.Time)) and 5 or 0, -- gap-closers não valem a pena colados
 		sustain = nOr(c.Stream, 0) + ((aim == "track") and nOr(c.Duration, 0) or 0), los = aim == "mouse" or aim == "track",
-		st = c.Startup or 0.3, vlim = vLimit(c, gap) }
+		st = c.Startup or 0.3, vlim = vLimit(c, gap),
+		del = nOr(c.StrikeDelay, 0) + nOr(c.HitDelay, 0) } -- atraso extra entre o fim do startup e o dano (só campos que existem no config)
 	PLAN[id] = p
 	return p
 end
@@ -680,6 +750,8 @@ local function botCast(c, r, T, x, now)
 	for _, e in ready do
 		if (e.p.kind == "heal" or e.p.kind == "reactive") and eligible(e.p, x) and useId(e.id, e.cf, e.p, r, T, now) then return true end
 	end
+	-- poder cronometrado no ragdoll (v5): plano criado após o ragdoll do alvo; dispara para o impacto cair no fim da imunidade
+	if T and K.rpStep(c, r, T, x, now) then return true end
 	-- fora da ordem: executar alvo fraco (poder com Damage >= vida do alvo, o de startup mais rápido) e anti-stun (qualquer ataque elegível)
 	if T and T.hit and not x.blocked then
 		local pk, ps
@@ -692,6 +764,8 @@ local function botCast(c, r, T, x, now)
 		end
 		if pk and useId(pk.id, pk.cf, pk.p, r, T, now) then return true end
 	end
+	-- poder encaixado no stun (v5): o M1 que acabou de atordoar o alvo abre uma janela; lança o poder que cabe nela
+	if T and T.hit and not x.blocked and K.stunFit(r, T, x, now) then return true end
 	local canWait = T ~= nil and T.hit and not x.blocked and vertOK({ vlim = 5, st = 0.3 }, T, r) -- só conta espera com alvo que pode levar hit e no mesmo nível
 	if not canWait then seq.wait = 0 end
 	if not S.BCombo then
@@ -801,7 +875,7 @@ end
 
 -- Anti-stun: conta meus M1 que provavelmente conectaram no mesmo alvo (cada um atordoa). Com K.STUN_MAX seguidos dentro de K.STUN_MEM,
 -- assume que o próximo não atordoa mais: o Bot para de insistir no M1 e usa poder ou dash lateral. O finisher (último do combo) é liberado.
-local chain = { m = nil, n = 0, last = -1e9, idx = 0, at = -1e9 }
+-- (a tabela chain é declarada na seção de rastreio de estado, acima)
 local function onSwing(r, T, idx, now)
 	chain.idx, chain.at = idx, now
 	local aim = T.hit and tpos(T.m, K.M1_START)
@@ -820,14 +894,278 @@ local hl = Instance.new("Highlight")
 hl.FillTransparency, hl.OutlineColor, hl.FillColor = 0.75, Color3.fromRGB(255, 60, 60), Color3.fromRGB(255, 60, 60)
 pcall(function() hl.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
 
+---------------------------------------------------------------- v5: ping, janela de stun, ragdoll cronometrado
+-- GetNetworkPing: não verificei se é ida ou ida-e-volta; uso o valor como "avanço" do disparo (se for só ida, o impacto cai ~meia volta depois, o lado seguro).
+function K.ping()
+	local ok, v = pcall(LP.GetNetworkPing, LP)
+	if ok and type(v) == "number" then return math.clamp(v, 0, 0.3) end
+	return 0.08
+end
+-- ponto de pouso previsto (posição do HRP) de um corpo lançado: balística com gravidade do Workspace, passo de 0.05 s, raycast contra o mapa.
+-- Não modela o deslize/rolagem do ragdoll depois de tocar o chão (não calibrado).
+function K.predict(pos, vel)
+	local g, p, v = WS.Gravity, pos, vel
+	for _ = 1, 60 do
+		local nv = Vector3.new(v.X, v.Y - g * 0.05, v.Z)
+		local np = p + (v + nv) * 0.025
+		local hit = WS:Raycast(p, np - p, rayP)
+		if hit then return hit.Position + Vector3.new(0, 3, 0) end -- +3 = altura do HRP até o pé (R6, suposição do v13)
+		p, v = np, nv
+	end
+	return p
+end
+-- Poder encaixado no stun: o impacto (startup + voo + atraso + ping) precisa cair antes do fim de Stun.Time contado desde que vi o Stunned ligar.
+-- Só vale para stun causado pelo meu M1 (s.stunM1). Entre os poderes de ataque elegíveis e prontos, escolhe o de maior dano (>= dano do M1).
+function K.stunFit(r, T, x, now)
+	local s = K.ST[T.m]
+	if not (s and s.stunAt and s.stunM1) then return false end
+	local tEnd, adv = s.stunAt + K.STUN_TIME, K.ping()
+	local best, bd
+	for sl = 1, Hotbar.SLOT_COUNT do
+		local id, cf, p = slotInfo(sl)
+		if id and p.kind == "attack" and not p.gap and (p.dmg or 0) >= K.M1_DMG and Ability.Remaining(id) <= 0 and (pend[id] or 0) <= now
+			and eligible(p, x) then
+			local ft = p.speed and math.max(T.d - 1, 0) / p.speed or 0
+			local delay = (cf.Startup or 0.3) + ft + p.del
+			if now + delay + adv + 0.02 <= tEnd and (not bd or p.dmg > bd) then best, bd = { id = id, cf = cf, p = p }, p.dmg end
+		end
+	end
+	return best ~= nil and useId(best.id, best.cf, best.p, r, T, now)
+end
+-- Instante de disparo para o impacto cair no fim da imunidade ao levantar. Base: fim REAL do ragdoll (se já visto) ou, no meu finisher,
+-- ragStart + FinisherRagdoll. Sem base (ragdoll de origem desconhecida e ainda ativo): nil = esperar.
+K.RP, K.rpDone = nil, setmetatable({}, { __mode = "k" })
+function K.rpFire(s, exact, pk)
+	local real = s.ragEnd ~= nil and s.ragEnd >= (s.ragStart or 0)
+	local base = real and s.ragEnd or (exact and s.dur and s.ragStart + s.dur) or nil
+	if not base then return nil end
+	local f = base + K.GETUP - pk.delay - K.ping() + 0.03
+	if real then f = math.max(f, base) end -- fim real visto: nunca dispara antes dele
+	return f
+end
+function K.rpStep(c, r, T, x, now)
+	local s = K.ST[T.m]
+	local rp = K.RP
+	if rp and (rp.m ~= T.m or not T.m.Parent or T.h.Health <= 0 or now - rp.born > 4.5 or not s or s.ragStart ~= rp.start) then rp, K.RP = nil, nil end
+	if not rp then
+		if not (s and s.ragAt and s.dur) or K.rpDone[T.m] == s.ragStart then return false end
+		local best
+		for sl = 1, Hotbar.SLOT_COUNT do
+			local id, cf, p = slotInfo(sl)
+			if id and p.kind == "attack" and not p.gap and p.reach > 0 then
+				local sd = math.clamp(p.reach * 0.45, K.BB_R + 1.5, 9) -- distância de espera: fora do BodyBlock e dentro do alcance
+				if sd <= p.reach * S.Margin / 100 then
+					local ft = p.speed and sd / p.speed or 0
+					local pk = { id = id, cf = cf, p = p, sd = sd, delay = (cf.Startup or 0.3) + ft + p.del }
+					local f = K.rpFire(s, s.exact, pk) or (s.ragStart + s.dur + K.GETUP - pk.delay)
+					if Ability.Remaining(id) <= math.max(f - now, 0) + 0.02 and (pend[id] or 0) <= f
+						and (not best or (p.dmg or 0) > (best.p.dmg or 0)) then best = pk end
+				end
+			end
+		end
+		if not best then K.rpDone[T.m] = s.ragStart return false end
+		rp = { m = T.m, start = s.ragStart, born = now, pick = best, land = T.r.Position, landAt = -1e9 }
+		K.RP = rp
+	end
+	local pk = rp.pick
+	if now - rp.landAt >= 0.1 then -- ponto de pouso e ponto de espera (a pk.sd do pouso, do lado em que estou)
+		rp.landAt = now
+		local hr, v = T.r, T.r.AssemblyLinearVelocity
+		if T.m:GetAttribute("Ragdolled") == true and (flat(v).Magnitude > 4 or math.abs(v.Y) > 4) then rp.land = K.predict(hr.Position, v)
+		else rp.land = hr.Position end
+		local dw = safeUnit(flat(rp.land - r.Position), flat(r.CFrame.LookVector))
+		rp.W = Vector3.new(rp.land.X - dw.X * pk.sd, rp.land.Y, rp.land.Z - dw.Z * pk.sd)
+	end
+	local f = K.rpFire(s, s.exact, pk)
+	if not f or now < f then return false end
+	if now > f + 0.45 then K.rpDone[T.m] = rp.start K.RP = nil return false end -- perdeu a hora: volta ao fluxo normal
+	if Ability.Remaining(pk.id) > 0.02 or (pend[pk.id] or 0) > now then return false end
+	if flat(rp.land - r.Position).Magnitude > pk.p.reach * 1.05 or math.abs(rp.land.Y - r.Position.Y) > pk.p.vlim then return false end
+	if pk.p.los and S.LoS and not los(c, T) then return false end
+	K.rpDone[T.m] = rp.start
+	K.RP = nil
+	return useId(pk.id, pk.cf, pk.p, r, T, now)
+end
+
+---------------------------------------------------------------- v5: farm de hits em grupo
+-- A caixa do M1 é HitboxSize centrada a HitboxOffset à frente do HRP, orientada pelo HRP (CombatController.localHitbox).
+-- boxCount/bestPose são funções puras (só Vector3), checáveis sem o jogo.
+K.G = { pose = nil, fp = nil, fpT = 0, moving = false, sw = 0, pred = 0, h0 = nil }
+function K.boxCount(P, dir, pts, pad)
+	local hs, off = M1C.HitboxSize / 2, M1C.HitboxOffset
+	local right = dir:Cross(Vector3.yAxis)
+	local n = 0
+	for _, q in pts do
+		local rel = q - P
+		if math.abs(rel:Dot(dir) - off) <= hs.Z + pad and math.abs(rel:Dot(right)) <= hs.X + pad and math.abs(rel.Y) <= hs.Y + pad then n += 1 end
+	end
+	return n
+end
+-- Melhor pose (posição do HRP + direção horizontal): 16 direções por âncora (cada alvo e o centroide), caixa centrada na âncora, a pelo menos
+-- BodyBlock.Radius + 0.4 de todo alvo (o jogo me empurraria para fora). Pontua por nº de alvos e desconta a distância a andar.
+function K.bestPose(pts, pos, pad)
+	if #pts == 0 then return nil end
+	local anchors, sum = {}, Vector3.zero
+	for _, q in pts do anchors[#anchors + 1] = q sum += q end
+	if #pts > 1 then anchors[#anchors + 1] = sum / #pts end
+	local off, cands = M1C.HitboxOffset, {}
+	for _, a in anchors do
+		for k = 0, 15 do
+			local ang = k * math.pi / 8
+			local dir = Vector3.new(math.cos(ang), 0, math.sin(ang))
+			local P = Vector3.new(a.X - dir.X * off, pos.Y, a.Z - dir.Z * off)
+			local ok = true
+			for _, q in pts do
+				if flat(P - q).Magnitude < K.BB_R + 0.4 and math.abs(q.Y - pos.Y) <= K.BB_H then ok = false break end
+			end
+			if ok then
+				local n = K.boxCount(P, dir, pts, pad)
+				if n > 0 then cands[#cands + 1] = { P = P, dir = dir, n = n, sc = n * 100 - flat(P - pos).Magnitude } end
+			end
+		end
+	end
+	table.sort(cands, function(a, b) return a.sc > b.sc end)
+	for i = 1, math.min(#cands, 6) do
+		if groundAt(cands[i].P) then return cands[i] end
+	end
+	return nil
+end
+function K.hitsVal()
+	local ls = LP:FindFirstChild("leaderstats")
+	local v = ls and ls:FindFirstChild("Hits")
+	return v and type(v.Value) == "number" and v.Value or nil
+end
+function K.groupStart() K.G.sw, K.G.pred, K.G.h0 = 0, 0, K.hitsVal() end
+function K.groupStop()
+	K.G.pose, K.G.fp = nil, nil
+	if K.G.moving then
+		K.G.moving = false
+		local _, h = me()
+		if h then pcall(function() h:Move(Vector3.zero, false) end) end
+	end
+end
+function K.groupTick(h, r, lst, now) -- devolve true quando deve socar agora
+	local cand = {}
+	for _, e in lst do if e.hit and e.d <= S.GroupR then cand[#cand + 1] = e end end
+	table.sort(cand, function(a, b) return a.d < b.d end)
+	local pts = {}
+	for i = 1, math.min(#cand, 12) do pts[i] = tpos(cand[i].m, 0) or cand[i].r.Position end
+	local look = flat(r.CFrame.LookVector)
+	local n0 = (#pts > 0 and look.Magnitude > 0.1) and K.boxCount(r.Position, look.Unit, pts, K.BOX_PAD) or 0
+	local sw = swingEdges(h)
+	if sw then K.G.sw += 1 K.G.pred += n0 end
+	if #pts == 0 then K.G.pose = nil return false end
+	local newp = K.bestPose(pts, r.Position, K.BOX_PAD)
+	local prev = K.G.pose
+	if prev and newp then -- histerese: mantém a pose anterior se ela ainda pega tantos alvos quanto a nova
+		local pn = K.boxCount(prev.P, prev.dir, pts, K.BOX_PAD)
+		if pn >= newp.n then newp = { P = prev.P, dir = prev.dir, n = pn } end
+	end
+	K.G.pose = newp
+	return n0 >= math.max(math.min(S.GroupMin, newp and newp.n or 1), 1)
+end
+function K.groupMove(dt)
+	local c, h, r = me()
+	local pose = K.G.pose
+	if not (S.Group and not S.Bot and c and pose) or Shared.Incapacitated(c) then
+		K.G.fp = nil
+		if K.G.moving then K.G.moving = false if h then pcall(function() h:Move(Vector3.zero, false) end) end end
+		return
+	end
+	local now = os.clock()
+	updRay(now)
+	local pos = r.Position
+	local dist = flat(pose.P - pos).Magnitude
+	if dist > 0.6 then
+		local mv
+		if dist < 6 then mv = safeUnit(flat(pose.P - pos)) else mv = steer(r, h, Vector3.new(pose.P.X, pose.P.Y, pose.P.Z), now) end
+		if mv.Magnitude > 0.3 and not groundAt(pos + safeUnit(flat(mv)) * 4) then mv = Vector3.zero end -- não anda para o vazio
+		if mv.Magnitude > 0.3 then
+			local jump, force = obstacleAhead(r, mv)
+			if jump then jumpNow(h, now) end
+			if force then forceUntil = now + 2.5 end
+			stuckUpdate(h, r, mv, now, dt)
+		else stuckSince = nil end
+		K.G.moving = true
+		h:Move(mv, false)
+		K.G.fp = dist < 2.5 and (pos + pose.dir * 10) or nil
+		K.G.fpT = now + 0.15
+	else
+		if K.G.moving then K.G.moving = false pcall(function() h:Move(Vector3.zero, false) end) end
+		K.G.fp, K.G.fpT = pos + pose.dir * 10, now + 0.15
+	end
+end
+
+---------------------------------------------------------------- v5: ESP de estado
+K.eg = {} -- modelo -> { g = BillboardGui, l = TextLabel }
+K.espFolder = Instance.new("Folder")
+K.espFolder.Name = "AFEsp"
+pcall(function() K.espFolder.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+if not K.espFolder.Parent then K.espFolder.Parent = LP:WaitForChild("PlayerGui") end
+onStop(function() pcall(function() K.espFolder:Destroy() end) end)
+local function espFmt(name, rem, approx)
+	if rem >= 0 then return ("%s%s %.2fs"):format(name, approx and "~" or "", rem) end
+	return ("%s%s +%.2fs"):format(name, approx and "~" or "", -rem) -- passou do estimado: o atributo ainda não caiu
+end
+local function espClear(m)
+	local e = K.eg[m]
+	if e then pcall(function() e.g:Destroy() end) K.eg[m] = nil end
+end
+function K.espStep(now)
+	if not S.StateESP then
+		for m in K.eg do espClear(m) end
+		return
+	end
+	local cam = WS.CurrentCamera
+	local cp = cam and cam.CFrame.Position
+	for m, s in K.ST do
+		local hr = m.Parent and m ~= LP.Character and m:FindFirstChild("HumanoidRootPart")
+		local lines = {}
+		if hr and cp and (hr.Position - cp).Magnitude <= S.EspR then
+			if m:GetAttribute("Ragdolled") == true then
+				local dur = s.dur or K.NRM_RAG
+				lines[#lines + 1] = '<font color="#ff5a5a">' .. espFmt("RAGDOLL", dur - (now - (s.ragAt or now)), not s.exact) .. "</font>"
+			end
+			if m:GetAttribute("Stunned") == true then
+				lines[#lines + 1] = '<font color="#ffd23c">' .. espFmt("STUN", K.STUN_TIME - (now - (s.stunAt or now)), not s.stunM1) .. "</font>"
+			end
+			if m:GetAttribute("Immune") == true then
+				if m:GetAttribute("Countering") == true then lines[#lines + 1] = '<font color="#ff9a3c">COUNTER</font>'
+				else lines[#lines + 1] = '<font color="#5ad2ff">' .. espFmt("IMUNE", K.GETUP - (now - (s.immAt or now)), true) .. "</font>" end
+			end
+		end
+		if #lines > 0 then
+			local e = K.eg[m]
+			if not e then
+				local g = Instance.new("BillboardGui")
+				g.AlwaysOnTop, g.LightInfluence, g.ResetOnSpawn = true, 0, false
+				g.StudsOffsetWorldSpace = Vector3.new(0, 3.8, 0)
+				g.Adornee = hr
+				local l = Instance.new("TextLabel")
+				l.BackgroundTransparency, l.Size, l.Font, l.TextSize = 1, UDim2.fromScale(1, 1), Enum.Font.GothamBold, 14
+				l.RichText, l.TextStrokeTransparency, l.TextColor3 = true, 0.35, Color3.new(1, 1, 1)
+				l.Parent = g
+				g.Parent = K.espFolder
+				e = { g = g, l = l }
+				K.eg[m] = e
+			end
+			e.g.Adornee = hr
+			e.g.Size = UDim2.fromOffset(130, 17 * #lines)
+			e.l.Text = table.concat(lines, "\n")
+		else espClear(m) end
+	end
+	for m in K.eg do if not (m.Parent and K.ST[m]) then espClear(m) end end
+end
+
 ---------------------------------------------------------------- tick (decisões, a cada 0.05s)
 local function tick(c, h, r, now)
 	local bot = S.Bot
-	if not (S.M1 or S.Aura or S.Block or S.Skills or bot) then wantPunch, Tg, hl.Adornee = false, nil, nil return end
+	local grp = S.Group and not bot -- o Bot e o farm em grupo não dividem o movimento
+	if not (S.M1 or S.Aura or S.Block or S.Skills or bot or grp) then wantPunch, Tg, hl.Adornee = false, nil, nil K.G.pose = nil return end
 	local doBlk, doDodge = S.Block or bot, bot
 
 	updRay(now)
-	list = scan(r, math.max(bot and S.Range or 0, S.Aura and S.AuraR or 0, S.DetectR, (bot or S.Skills) and 150 or 0))
+	list = scan(r, math.max(bot and S.Range or 0, S.Aura and S.AuraR or 0, grp and S.GroupR or 0, S.DetectR, (bot or S.Skills) and 150 or 0))
 	Tg = bot and chooseTarget(list, r, now) or nil
 	hl.Adornee = (bot and Tg) and Tg.m or nil
 
@@ -837,6 +1175,9 @@ local function tick(c, h, r, now)
 		if a then wantPunch = true if S.AuraFace then setFace(a.m, 0.12) end end
 	end
 	if S.M1 then wantPunch = wantPunch or not S.M1Near or pick(list, K.M1_R, true) ~= nil end
+	if grp then
+		if K.groupTick(h, r, list, now) then wantPunch = true end
+	else K.G.pose = nil end
 
 	local kind, th
 	if doBlk or doDodge or bot or S.Skills then kind, th = threats(r, list) end
@@ -907,8 +1248,8 @@ local function tick(c, h, r, now)
 			local bd = safeUnit(-B.fwd)
 			if bd ~= Vector3.zero and dashClear(pos, bd, K.DASH_SIDE) then dashDec = { "back", bd } end
 		end
-		-- dash para as costas do alvo (só no mesmo nível: o dash é horizontal)
-		if not dashDec and canDash and m ~= "Recuando" and m ~= "Aguardando" and T.hit and not B.onWanted and B.los and ady <= 5 then
+		-- dash para as costas do alvo (só no mesmo nível: o dash é horizontal; nunca durante a espera do ragdoll)
+		if not dashDec and canDash and not K.RP and m ~= "Recuando" and m ~= "Aguardando" and T.hit and not B.onWanted and B.los and ady <= 5 then
 			local P = Vector3.new(B.ep.X + B.dirWant.X * 3.4, pos.Y, B.ep.Z + B.dirWant.Z * 3.4)
 			local v = flat(P - pos)
 			local Lv = v.Magnitude
@@ -951,6 +1292,8 @@ local function tick(c, h, r, now)
 	end
 	-- durante o cast de um poder o M1 fica solto (soco atrapalhava a animação/mira do poder)
 	if bot and now < castUntil then wantPunch = false end
+	-- esperando o pouso/fim da imunidade do alvo no ragdoll: sem M1 (o alvo não leva hit e o soco atrapalharia o cast)
+	if bot and K.RP then wantPunch = false end
 end
 
 ---------------------------------------------------------------- movimento do Bot (todo frame)
@@ -988,7 +1331,7 @@ local function botTravel(c, h, r, dt)
 end
 
 local function botMove(dt)
-	if not S.Bot then B.mode, B.trip = "-", false return end
+	if not S.Bot then B.mode, B.trip = "-", false return K.groupMove(dt) end
 	local c, h, r = me()
 	if not c then return end
 	if not Tg then return botTravel(c, h, r, dt) end
@@ -1074,6 +1417,11 @@ local function botMove(dt)
 	if hp <= S.RetreatAt / 100 and ehp > hp and fdist < 18 then
 		mode = "Recuando"
 		mv = safeUnit(-fwd + right * B.strafe * 0.5)
+	elseif K.RP and K.RP.W and not vert then
+		-- ragdoll cronometrado: espera no ponto de pouso previsto (fora do BodyBlock), sem andar de lado
+		mode = "Esperando pouso"
+		local W = K.RP.W
+		if flat(W - pos).Magnitude > 1.2 then mv = steer(r, h, W, now) else chk = false end
 	elseif vert then
 		-- alvo em outro nível: vai até onde ele está (caminho/rampa) em vez de ficar sob ele ou na borda sem poder bater
 		mode, chasing = lvl > 0 and "Subindo" or "Descendo", true
@@ -1150,20 +1498,26 @@ conn(RS.Heartbeat, function(dt)
 	local c, h, r = me()
 	if not c then setPunch(false) setBlock(false) autoRot, entered = false, false return end
 	local now = os.clock()
+	if S.StateESP or S.Bot then K.sweep(now) K.track(now) end
 	acc += dt
 	if acc >= 0.05 then acc = 0 tick(c, h, r, now) end
+	local gfp = (S.Group and not S.Bot and K.G.fp and now < K.G.fpT) and K.G.fp or nil -- farm em grupo: direção da pose escolhida
 	local fhr = F.m and now < F.t and F.m.Parent and c:GetAttribute("Ragdolled") ~= true and F.m:FindFirstChild("HumanoidRootPart")
-	if fhr then
+	if gfp or fhr then
 		if not autoRot and not (h.CameraOffset.X > 0.1) then h.AutoRotate = false autoRot = true end
-		local lead = F.lead or ((S.Bot and Tg and Tg.m == F.m) and K.M1_START or 0)
-		local v = vsm[F.m] or flat(fhr.AssemblyLinearVelocity)
-		local off = v * lead
-		if off.Magnitude > K.LEAD_MAX then off = off.Unit * K.LEAD_MAX end
-		face(r, fhr.Position + off)
+		if gfp then face(r, gfp)
+		else
+			local lead = F.lead or ((S.Bot and Tg and Tg.m == F.m) and K.M1_START or 0)
+			local v = vsm[F.m] or flat(fhr.AssemblyLinearVelocity)
+			local off = v * lead
+			if off.Magnitude > K.LEAD_MAX then off = off.Unit * K.LEAD_MAX end
+			face(r, fhr.Position + off)
+		end
 	elseif autoRot then h.AutoRotate = true autoRot = false end
 	setPunch(wantPunch)
 	setBlock(now < blockUntil)
 end)
+conn(RS.RenderStepped, function() K.espStep(os.clock()) end)
 -- Câmera do Bot: mira de habilidade (instantânea, só durante o cast) ou acompanhamento suave do alvo.
 -- Sem tremor aleatório, com zona morta (não mexe por menos de ~1,5°) e histerese no modo "olhar o caminho".
 RS:BindToRenderStep("AF_Cam", Enum.RenderPriority.Camera.Value + 3, function(dt)
@@ -1219,6 +1573,7 @@ local function botReset()
 	B.fs, B.fsUntil, B.vert, B.vertAt = nil, 0, false, 0
 	chaseAt, seq.s, seq.wait, stuckSince, lastPos, B.cmv = 0, 1, 0, nil, nil, nil
 	castUntil, camTrv, camTrvAt = 0, false, 0
+	K.RP = nil
 	resetPath()
 	pcall(function() hl.Adornee = nil end)
 	local _, h = me()
@@ -1227,7 +1582,7 @@ end
 local function applyBot(v)
 	S.Bot = v and true or false
 	btnRefresh()
-	if not S.Bot then botReset() end
+	if not S.Bot then botReset() else K.groupStop() end
 end
 local function setBot(v)
 	applyBot(v)
@@ -1339,10 +1694,11 @@ local t3 = Win:CreateTab("Bot")
 tog(t3, "Bot de combate", "Bot", applyBot)
 tog(t3, "Poderes em ordem (1 → 2 → 3)", "BCombo", function() seq.s, seq.wait = 1, 0 end)
 t3:CreateParagraph({ Title = "Como funciona", Content = "Tudo é automático e integrado. O Bot só luta contra jogadores (NPCs são ignorados) e segue o mesmo alvo até o fim; só troca se ele morrer, ficar inválido, inalcançável ou longe demais. Escolhe o próximo alvo por distância, vida e desnível de altura. Perseguição: caminho/pulo em degraus (Subindo/Descendo), pouso previsto quando o alvo está no ar, sem dash fora do mesmo nível e sem cair no vazio. Poderes: só com o alvo no mesmo nível (ΔY dentro da hitbox do poder, agora e no fim do startup), sem ragdoll/imune/Counter e sem block à frente; ao lançar, trava a mira, solta o M1 e não anda de lado nem dá dash até o cast terminar. Ordem ligada = slots 1 → 2 → 3; desligada = qualquer poder disponível. Cura e reativa saem quando a situação pede. Também: anti-stun, anti-counter, executar alvo fraco, flanco, recuo com pouca vida, esquiva e bloqueio automáticos, espera de 0,5 s após o alvo levantar do ragdoll. Na aba Alvos, Focar primeiro dá prioridade a jogadores específicos." })
+t3:CreateParagraph({ Title = "Novo na v5", Content = "Poder no stun: depois de um M1 que atordoou o alvo, lança o poder de maior dano (≥ dano do M1) cujo startup + voo + ping cabe nos 0,65 s de Stun.Time. Poder no ragdoll: depois do finisher, prevê o ponto de pouso, espera fora do BodyBlock (modo \"Esperando pouso\") e dispara para o impacto cair no fim da imunidade de 0,5 s. Os tempos vêm do CombatConfig e da borda dos atributos vistos no cliente; o servidor pode divergir (não verificado). Nenhum dos dois é toggle: ficam sempre ativos com o Bot." })
 
 local t4 = Win:CreateTab("Alvos")
 tog(t4, "Jogadores", "TP")
-tog(t4, "NPCs / bonecos de treino (farm de Hits) — só Auto M1/Kill Aura; o Bot ignora NPCs", "TN")
+tog(t4, "NPCs / bonecos de treino (farm de Hits) — só Auto M1/Kill Aura/Farm em grupo; o Bot ignora NPCs", "TN")
 tog(t4, "Ignorar amigos", "Friends")
 local ddChosen = t4:CreateDropdown({ Name = "Lutar só contra (vazio = todos)", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true,
 	Callback = function(o) S.Chosen = toSet(o) end })
@@ -1364,9 +1720,26 @@ do
 	conn(Players.PlayerRemoving, queue)
 end
 
+local t6 = Win:CreateTab("ESP e Farm")
+t6:CreateSection("ESP de estado")
+tog(t6, "ESP de estado (Ragdoll / Stun / Imune com tempo)", "StateESP")
+sld(t6, "Alcance do ESP", "EspR", 20, 250, 5, " studs")
+t6:CreateParagraph({ Title = "Leitura", Content = "O jogo só expõe booleans. O tempo mostrado é a duração do CombatConfig menos o tempo desde que o cliente viu o atributo ligar. \"~\" = estimado; sem \"~\" = ragdoll do meu finisher. \"+0.12s\" = passou do estimado e o atributo ainda não caiu. Ragdoll de origem desconhecida usa 1,1 s (normal) ou 1,5 s (se a velocidade inicial parecer de finisher); poderes têm ragdoll próprio." })
+t6:CreateSection("Farm de Hits em grupo")
+tog(t6, "Farm de Hits em grupo (anda e vira para encaixar vários alvos na caixa)", "Group", function(v) if v then K.groupStart() else K.groupStop() end end)
+sld(t6, "Raio de busca de alvos", "GroupR", 10, 80, 1, " studs")
+sld(t6, "Mínimo de alvos para socar (usa menos se não houver)", "GroupMin", 1, 6, 1, "")
+t6:CreateButton({ Name = "Diagnóstico do farm em grupo", Callback = function()
+	local g, hv = K.G, K.hitsVal()
+	local gain = (hv and g.h0) and (hv - g.h0) or nil
+	note("Farm em grupo", ("Golpes: %d\nAlvos previstos na caixa (soma): %d%s\nHits da stat: %s\nA stat vem do servidor: se o ganho ficar bem abaixo do previsto, o servidor (ou o loop de partes do jogo) limita o multi-hit.")
+		:format(g.sw, g.pred, g.sw > 0 and (" (%.2f/golpe)"):format(g.pred / g.sw) or "", gain and tostring(gain) or "leaderstats.Hits indisponível"))
+end })
+t6:CreateParagraph({ Title = "Atenção", Content = "O farm em grupo anda de verdade (sem teleporte) e fica desligado enquanto o Bot estiver ligado. Ele usa as regras da aba Alvos (NPCs só se \"NPCs / bonecos\" estiver ligado). Não sei se o servidor valida vários alvos por golpe: o diagnóstico compara o previsto com o ganho real da stat Hits." })
+
 local t5 = Win:CreateTab("Extras")
 t5:CreateButton({ Name = "Desligar tudo", Callback = function()
-	for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash" } do if TG[k] then TG[k]:Set(false) end end
+	for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP" } do if TG[k] then TG[k]:Set(false) end end
 end })
 t5:CreateButton({ Name = "Descarregar script", Callback = function() if G.AF_STOP then G.AF_STOP() end end })
 
@@ -1377,12 +1750,13 @@ buildUI()
 ---------------------------------------------------------------- limpeza
 G.AF_STOP = function()
 	G.AF_STOP = nil
-	S.Bot = false
+	S.Bot, S.Group, S.StateESP = false, false, false
 	for _, c in conns do pcall(c.Disconnect, c) end
 	pcall(RS.UnbindFromRenderStep, RS, "AF_Cam")
 	pcall(RS.UnbindFromRenderStep, RS, "AF_Move")
 	wantPunch, blockUntil = false, 0
 	setPunch(false) setBlock(false)
+	K.groupStop()
 	local _, h = me()
 	if h then pcall(function() if autoRot then h.AutoRotate = true end h:Move(Vector3.zero, false) end) end
 	for _, f in cleanups do pcall(f) end
@@ -1391,4 +1765,4 @@ G.AF_STOP = function()
 	pcall(function() Rayfield:Destroy() end)
 end
 cfg()
-note("AutoFight", "Carregado. Botão AF abre o menu; botão BOT liga/desliga o Bot (arrastável).")
+note("AutoFight", "Carregado (v5). Botão AF abre o menu; botão BOT liga/desliga o Bot (arrastável).")
