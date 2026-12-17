@@ -18,14 +18,31 @@ local conns, cleanups = {}, {}
 local function conn(sig, fn) local c = sig:Connect(fn) conns[#conns + 1] = c return c end
 local function onStop(fn) cleanups[#cleanups + 1] = fn end
 
-local okR, Rayfield = pcall(function() return loadstring(game:HttpGet("https://sirius.menu/rayfield"))() end)
-if not (okR and Rayfield) then return warn("[AF] Rayfield não carregou") end
-local function note(t, c) pcall(function() Rayfield:Notify({ Title = t, Content = c, Duration = 6 }) end) end
+local function sysNote(t, c)
+	pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = t, Text = c, Duration = 8 }) end)
+end
+local Rayfield
+for _, url in {
+	"https://sirius.menu/rayfield",
+	"https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua",
+	"https://raw.githubusercontent.com/shlexware/Rayfield/main/source",
+} do
+	local okR, res = pcall(function() return loadstring(game:HttpGet(url))() end)
+	if okR and type(res) == "table" and type(res.CreateWindow) == "function" then Rayfield = res break end
+end
+if not Rayfield then
+	sysNote("AutoFight", "Falha ao baixar a UI (Rayfield). Verifique a internet/executor.")
+	return warn("[AF] Rayfield não carregou")
+end
+local function note(t, c)
+	local ok = pcall(function() Rayfield:Notify({ Title = t, Content = c, Duration = 6 }) end)
+	if not ok then sysNote(t, c) end
+end
 
 ---------------------------------------------------------------- módulos do jogo
 local function req(p)
 	local o = RepS
-	for n in p:gmatch("[^%.]+") do o = o and o:WaitForChild(n, 20) end
+	for n in p:gmatch("[^%.]+") do o = o and (o:FindFirstChild(n) or o:WaitForChild(n, 8)) end
 	if not o then return nil end
 	local ok, m = pcall(require, o)
 	return ok and m or nil
@@ -35,6 +52,7 @@ local CC, AC = req("Modules.Shared.CombatConfig"), req("Modules.Shared.AbilityCo
 local Shared, Hotbar = req("Modules.Shared.CombatShared"), req("HotbarAPI")
 if not (Combat and Ability and CC and AC and Shared and Hotbar) then
 	note("AutoFight", "Módulos do jogo não encontrados/requeridos. Veja o console.")
+	sysNote("AutoFight", "Módulos do jogo ausentes (abra o console F9).")
 	return warn("[AF] módulo ausente:", Combat ~= nil, Ability ~= nil, CC ~= nil, AC ~= nil, Shared ~= nil, Hotbar ~= nil)
 end
 
@@ -342,11 +360,15 @@ end
 ---------------------------------------------------------------- detecção de ataques (animações conhecidas da config)
 local M1, AB, IGN, M1I = {}, {}, {}, {} -- M1I: id da animação -> número do golpe no combo (M1_1..M1_4)
 for _, t in { CC.Animations, CC.AnimationsR6 } do
-	for k, v in t do
-		if k:match("^M1_") then M1[v] = true M1I[v] = tonumber(k:match("^M1_(%d+)")) or 1 else IGN[v] = true end
+	if type(t) == "table" then
+		for k, v in t do
+			if type(k) == "string" and k:match("^M1_") then M1[v] = true M1I[v] = tonumber(k:match("^M1_(%d+)")) or 1 else IGN[v] = true end
+		end
 	end
 end
-for _, t in { AC.Animations, AC.AnimationsR6 } do for _, v in t do AB[v] = true end end
+for _, t in { AC.Animations, AC.AnimationsR6 } do
+	if type(t) == "table" then for _, v in t do AB[v] = true end end
+end
 local function threats(r, list)
 	local now, pos = os.clock(), r.Position
 	local best, kind, info
@@ -413,18 +435,18 @@ local function swingEdges(h)
 end
 
 ---------------------------------------------------------------- classificação de habilidades (campos do AbilityConfig + listas do PvP Bot v13)
-local FREE = { Jet = 1, AirDash = 1, Updraft = 1, FlashStep = 1, Rewind = 1, Cyclone = 1, IceSlide = 1, IcePillar = 1 } -- AbilityController: mira forçada Free
-local MOUSE = { Fireball = 1, AirSlash = 1, HollowPurple = 1, TimeBomb = 1, Yank = 1, IceDragon = 1, Snowball = 1, Meteor = 1,
+K.FREE = { Jet = 1, AirDash = 1, Updraft = 1, FlashStep = 1, Rewind = 1, Cyclone = 1, IceSlide = 1, IcePillar = 1 } -- AbilityController: mira forçada Free
+K.MOUSE = { Fireball = 1, AirSlash = 1, HollowPurple = 1, TimeBomb = 1, Yank = 1, IceDragon = 1, Snowball = 1, Meteor = 1,
 	Geyser = 1, IceTrap = 1, Blizzard = 1, WaterPrison = 1, Swap = 1, WaterCannon = 1, Flamethrower = 1,
 	LightningDash = 1, Grapple = 1, RandomTeleport = 1, BorrowedTime = 1 }
-local TRACK = { WaterCannon = 1, Flamethrower = 1 }
-local GAP = { AirDash = 1, FlashStep = 1, Blink = 1, ShadowStep = 1, LightningDash = 1, Grapple = 1, TimeSkip = 1, Pounce = 1,
+K.TRACK = { WaterCannon = 1, Flamethrower = 1 }
+K.GAP = { AirDash = 1, FlashStep = 1, Blink = 1, ShadowStep = 1, LightningDash = 1, Grapple = 1, TimeSkip = 1, Pounce = 1,
 	Telefrag = 1, RandomTeleport = 1, BorrowedTime = 1, Tackle = 1, Juggernaut = 1 }
-local BUFF = { PowerUp = 1, Overcharge = 1, Rage = 1, Overdrive = 1, FrozenFists = 1, LifeSteal = 1, BulkUp = 1, Giant = 1, Expand = 1,
+K.BUFF = { PowerUp = 1, Overcharge = 1, Rage = 1, Overdrive = 1, FrozenFists = 1, LifeSteal = 1, BulkUp = 1, Giant = 1, Expand = 1,
 	Momentum = 1, Shield = 1, Barrier = 1, StaticShield = 1, FrostArmor = 1, Adapt = 1, Underdog = 1, IronBody = 1, Endure = 1,
 	Awakening = 1, Guardian = 1, Reflect = 1, Phoenix = 1, UltraInstinct = 1, HeavyLanding = 1, ShadowFists = 1, BlinkFists = 1,
 	Shrink = 1, LightningSpeed = 1, LightningReflexes = 1, RockShield = 1, StarPower = 1 }
-local HEAL = { Heal = 1, Regeneration = 1, Rest = 1, IceBlock = 1, HotSpring = 1 }
+K.HEAL = { Heal = 1, Regeneration = 1, Rest = 1, IceBlock = 1, HotSpring = 1 }
 local PLAN = {}
 -- Limite vertical (|Y alvo - Y meu|, studs) para um poder acertar. O AbilityController manda Dir só horizontal (sem componente Y) tanto na
 -- mira Mouse quanto na Free, então o acerto depende da hitbox: HitSize.Y/2 + 0.8 quando existe (limitado a 3.5..5), senão 4. Gap-closers: 6.
@@ -437,8 +459,8 @@ end
 local function plan(id, c)
 	local dmg
 	for k, v in c do if type(k) == "string" and type(v) == "number" and v > 0 and k:find("Damage", 1, true) then dmg = v break end end
-	local aim = (FREE[id] or c.Aim == "Free") and "free" or (TRACK[id] or c.Aim == "Track") and "track"
-		or (MOUSE[id] or c.Aim == "Mouse") and "mouse" or "none"
+	local aim = (K.FREE[id] or c.Aim == "Free") and "free" or (K.TRACK[id] or c.Aim == "Track") and "track"
+		or (K.MOUSE[id] or c.Aim == "Mouse") and "mouse" or "none"
 	local reach = c.Range or c.Distance or c.RushRange or (c.Speed and c.Time and c.Speed * c.Time)
 		or (c.Reach and c.Reach + (c.Lunge or 0)) or c.Out
 		or (c.Ahead and c.Ahead + nOr(c.Radius, 0))
@@ -449,8 +471,8 @@ local function plan(id, c)
 		or ((c.Heal or c.Amount) and (not dmg or (type(c.Heal) == "number" and c.Heal >= dmg * 2))) and "heal"
 		or ((c.Reduce or c.Absorb) and not dmg) and "buff"
 		or (dmg and reach) and "attack" or "util"
-	if BUFF[id] then kind = "buff" elseif HEAL[id] then kind = "heal" end
-	local gap = GAP[id] ~= nil
+	if K.BUFF[id] then kind = "buff" elseif K.HEAL[id] then kind = "heal" end
+	local gap = K.GAP[id] ~= nil
 	if gap then reach = reach or 40 end
 	local p = { id = id, kind = kind, aim = aim, reach = reach or 0, speed = c.Speed or c.WaveSpeed, gap = gap,
 		dmg = type(c.Damage) == "number" and c.Damage or nil, -- só o campo Damage (os outros "...Damage" são parciais)
@@ -604,7 +626,7 @@ local function requestPath(from, to, now)
 		pathBusy = false
 	end)
 end
-local function wallSlideDir(pos, dir)
+function K.wallSlideDir(pos, dir)
 	local d = safeUnit(flat(dir))
 	if d == Vector3.zero then return Vector3.zero end
 	if not lineBlocked(pos + Vector3.new(0, 0.5, 0), pos + d * 6 + Vector3.new(0, 0.5, 0)) and groundAt(pos + d * 5) then
@@ -652,7 +674,7 @@ local function steer(r, h, dest, now) -- direção até dest; usa pathfinding + 
 	end
 	local raw = safeUnit(flat(goal - pos))
 	if not usedPath and blkCache then
-		return wallSlideDir(pos, raw)
+		return K.wallSlideDir(pos, raw)
 	end
 	return raw
 end
@@ -1287,12 +1309,12 @@ K.casts = setmetatable({}, { __mode = "k" })
 K.swings = setmetatable({}, { __mode = "k" })
 K.enemyDash = setmetatable({}, { __mode = "k" })
 K.recast, K.mySwingAt, K.m1CdUntil, K.blockLockUntil, K.wasSwinging = {}, 0, 0, 0, false
-do
+function K.bindBridge()
 	local Br = req("Modules.Packages.BridgeKet")
 	local okb, b = false, nil
 	if Br and type(Br.get) == "function" then okb, b = pcall(Br.get, "Ability") end
 	if okb and b then
-		local function addC(ok, c) if ok and c then onStop(function() pcall(c.Disconnect, c) end) end end
+		local function addC(ok, c) if ok and c then onStop(function() pcall(function() c:Disconnect() end) end) end end
 		addC(pcall(b.On, b, "Hit", function(d)
 			if type(d) == "table" and d.Attacker == LP.Character and type(d.Id) == "string" and K.tlTake(d.Id) then K.tlStat(d.Id).h += 1 end
 		end))
@@ -1342,7 +1364,7 @@ do
 	local okc, cb = false, nil
 	if Br and type(Br.get) == "function" then okc, cb = pcall(Br.get, "Combat") end
 	if okc and cb then
-		local function addCC(ok, c) if ok and c then onStop(function() pcall(c.Disconnect, c) end) end end
+		local function addCC(ok, c) if ok and c then onStop(function() pcall(function() c:Disconnect() end) end) end end
 		addCC(pcall(cb.On, cb, "Swing", function(d)
 			if type(d) == "table" and typeof(d.Character) == "Instance" and d.Character ~= LP.Character then
 				K.swings[d.Character] = { at = os.clock(), punch = tonumber(d.Punch) or 1, untilT = os.clock() + K.M1_START + 0.12 }
@@ -1371,6 +1393,7 @@ do
 		end))
 	end
 end
+K.bindBridge()
 
 ---------------------------------------------------------------- v5: farm de hits em grupo
 -- A caixa do M1 é HitboxSize centrada a HitboxOffset à frente do HRP, orientada pelo HRP (CombatController.localHitbox).
@@ -1940,7 +1963,7 @@ local function botMove(dt)
 		if S.RingOut and not immune and not casting then
 			if not groundAt(ep + fwd * 9) and groundAt(pos - fwd * 5) then
 				radial = math.max(radial, 0.65)
-				lat *= 0.4
+				lat = lat * 0.4
 			elseif not groundAt(pos - fwd * 7) then
 				radial = math.max(radial, 0.45)
 				if not groundAt(pos + right * sign * 8) and groundAt(pos - right * sign * 8) then sign = -sign end
@@ -2284,7 +2307,11 @@ t5:CreateButton({ Name = "Descarregar script", Callback = function() if G.AF_STO
 
 b.Activated:Connect(function() pcall(function() Rayfield:SetVisibility(not Rayfield:IsVisible()) end) end)
 end
-buildUI()
+local okUI, errUI = pcall(buildUI)
+if not okUI then
+	sysNote("AutoFight UI Erro", tostring(errUI))
+	warn("[AF] Erro em buildUI:", errUI)
+end
 
 ---------------------------------------------------------------- limpeza
 G.AF_STOP = function()
