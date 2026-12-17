@@ -1,12 +1,4 @@
---[[ AutoFight v7 • Rayfield (mobile) • usa a API dos módulos do próprio jogo
-Novidades da v7 (sobre a v6.1):
- • Menu: os botões AF e BOT nascem antes de tudo (aparecem mesmo se algo falhar). O Rayfield carrega em segundo plano, com URL alternativa (GitHub) e via request();
-   se não carregar ou se a montagem falhar, o botão AF abre um painel nativo mínimo. Cada toggle/slider é criado dentro de pcall (um erro não derruba o menu).
- • Congelado (TimeStop/GojoVoid: config com Freeze + PunchLaunch): alvo com atributo Frozen => o Bot mira nele, não lança outros poderes, não esquiva nem bloqueia,
-   vai direto até ~3,6 studs (dash a partir de 11) e mantém o M1 sem parar. O congelador sai de abertura quando o alvo está perto. Toggle "Congelado".
- • Escolha inteligente de poderes (toggle, ligado): entre os prontos e elegíveis, lança o de maior pontuação (buff > dano/tempo até o impacto > gap-closer > util; executa alvo fraco).
- • Otimização: eventos de Workspace comparam ClassName (não IsA) e a lista de filtro dos raycasts só é refeita quando entra/sai humanoide. Sem perda de função.
- • NÃO compilado nem testado no jogo: a revisão foi só por leitura. O efeito dos meus socos durante o congelamento no servidor NÃO foi verificado.
+--[[ AutoFight v6 • Rayfield (mobile) • usa a API dos módulos do próprio jogo
 Novidades da v6.1: telemetria real de acerto. Escuta o evento Hit/Rejected que o servidor manda (BridgeKet, bridge "Ability", o mesmo RemoteEvent do jogo; só adiciona um ouvinte)
    e conta, por poder, lançamentos / acertos / erros, com o estado do alvo no instante do cast (Stunned, Blocking, Dash...). Botão "Acerto por poder" na aba Bot.
 Novidades da v6 (sobre a v5):
@@ -37,64 +29,14 @@ local conns, cleanups = {}, {}
 local function conn(sig, fn) local c = sig:Connect(fn) conns[#conns + 1] = c return c end
 local function onStop(fn) cleanups[#cleanups + 1] = fn end
 
-local K = {} -- constantes do jogo/ajuste e funções novas (tabela única: o main chunk está perto do limite de 200 locais do Luau; NÃO adicione locais no nível superior)
-local Rayfield -- carregado em segundo plano no fim do script (K.loadRayfield)
-
----------------------------------------------------------------- v7: botões nativos primeiro
--- Criados antes de tudo: aparecem mesmo se o Rayfield ou algum módulo do jogo falhar. Ligações (Activated/arrastar) ficam mais abaixo.
-local gui = Instance.new("ScreenGui")
-gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AFBtn", false, 999
-pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
-if not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
-local b = Instance.new("TextButton")
-b.Size, b.Position, b.Text, b.Font, b.TextSize = UDim2.fromOffset(46, 46), UDim2.new(0, 8, 0.3, 0), "…", Enum.Font.GothamBold, 16
-b.BackgroundColor3, b.TextColor3, b.Parent = Color3.fromRGB(30, 30, 36), Color3.new(1, 1, 1), gui
-Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
-local bb = Instance.new("TextButton") -- ON/OFF do Bot (arrastável)
-bb.Size, bb.Position, bb.Font, bb.TextSize, bb.TextColor3 = UDim2.fromOffset(110, 34), UDim2.fromOffset(60, 172), Enum.Font.GothamBold, 14, Color3.new(1, 1, 1)
-bb.Parent = gui
-Instance.new("UICorner", bb).CornerRadius = UDim.new(0, 8)
-
-local function note(t, c)
-	if Rayfield then
-		local ok = pcall(function() Rayfield:Notify({ Title = t, Content = c, Duration = 6 }) end)
-		if ok then return end
-	end
-	pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = t, Text = string.sub(c, 1, 240), Duration = 6 }) end)
-	print("[AF] " .. t .. ": " .. c)
-end
-
--- v7: Rayfield com URLs alternativas e tentativa por request() (a URL única anterior era a causa mais provável do menu nunca aparecer; não testei dentro do seu executor)
-K.RAY_URLS = { "https://sirius.menu/rayfield", "https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua" }
-function K.httpGet(url)
-	local ok, res = pcall(function() return game:HttpGet(url) end)
-	if ok and type(res) == "string" and #res > 200 then return res end
-	local rq = (syn and syn.request) or request or http_request or (http and http.request)
-	if rq then
-		local ok2, r2 = pcall(rq, { Url = url, Method = "GET" })
-		if ok2 and type(r2) == "table" and type(r2.Body) == "string" and #r2.Body > 200 then return r2.Body end
-	end
-	return nil
-end
-function K.loadRayfield()
-	for _ = 1, 2 do
-		for _, url in K.RAY_URLS do
-			local src = K.httpGet(url)
-			local fn = src and loadstring(src)
-			if fn then
-				local ok, lib = pcall(fn)
-				if ok and type(lib) == "table" and lib.CreateWindow then return lib end
-			end
-		end
-		task.wait(1.5)
-	end
-	return nil
-end
+local okR, Rayfield = pcall(function() return loadstring(game:HttpGet("https://sirius.menu/rayfield"))() end)
+if not (okR and Rayfield) then return warn("[AF] Rayfield não carregou") end
+local function note(t, c) pcall(function() Rayfield:Notify({ Title = t, Content = c, Duration = 6 }) end) end
 
 ---------------------------------------------------------------- módulos do jogo
 local function req(p)
 	local o = RepS
-	for n in p:gmatch("[^%.]+") do o = o and o:WaitForChild(n, 10) end
+	for n in p:gmatch("[^%.]+") do o = o and o:WaitForChild(n, 20) end
 	if not o then return nil end
 	local ok, m = pcall(require, o)
 	return ok and m or nil
@@ -104,7 +46,6 @@ local CC, AC = req("Modules.Shared.CombatConfig"), req("Modules.Shared.AbilityCo
 local Shared, Hotbar = req("Modules.Shared.CombatShared"), req("HotbarAPI")
 if not (Combat and Ability and CC and AC and Shared and Hotbar) then
 	note("AutoFight", "Módulos do jogo não encontrados/requeridos. Veja o console.")
-	pcall(function() gui:Destroy() end)
 	return warn("[AF] módulo ausente:", Combat ~= nil, Ability ~= nil, CC ~= nil, AC ~= nil, Shared ~= nil, Hotbar ~= nil)
 end
 
@@ -122,8 +63,8 @@ local S = {
 	StateESP = false, EspR = 120, -- ESP de estado
 	Group = false, GroupR = 45, GroupMin = 2, -- farm de hits em grupo
 	Guard = true, PwrSafe = true, AimCheck = true, StunFit = false, RagTime = false, -- v6
-	FreezeM1 = true, Smart = true, -- v7: alvo congelado = só avançar e socar; escolha de poder por pontuação
 }
+local K = {} -- constantes do jogo/ajuste e funções novas (tabela única: evita o limite de 200 locais do Luau)
 local O = { m1 = CC.M1.Cooldown, m1f = CC.M1.FinisherCooldown, df = CC.Dash.Front.Cooldown, ds = CC.Dash.Side.Cooldown }
 local function cfg()
 	local k = S.M1Mul / 100
@@ -144,9 +85,7 @@ local function me()
 	if h and r and h.Health > 0 then return c, h, r end
 end
 -- velocidade horizontal suavizada por alvo (atualizada no scan). Evita a mira "pular" quando o alvo troca de lado no strafe.
-local vsm = setmetatable({}, { __mode = "k" })
-K.LEAD_MAX = 9 -- antecipação máxima (studs) da mira em alvos em movimento
-local function tpos(m, lead) -- torso (como o jogo) + predição horizontal suavizada e limitada
+local vsm = setmetatable({}, { __mode = "k" local function tpos(m, lead) -- torso (como o jogo) + predição horizontal suavizada e limitada
 	local p, hr = m:FindFirstChild("Torso") or m:FindFirstChild("UpperTorso") or m:FindFirstChild("HumanoidRootPart"), m:FindFirstChild("HumanoidRootPart")
 	if p then
 		local off = K.leadOff(m, hr, lead)
@@ -235,12 +174,6 @@ K.JUMP_MAX = nOr(CC.JumpHeight, 7.2) - 0.7
 K.BB_R, K.BB_H = nOr(CC.BodyBlock and CC.BodyBlock.Radius, 2.4), nOr(CC.BodyBlock and CC.BodyBlock.Height, 4.5)
 K.VERT_IN, K.VERT_OUT = math.max(K.M1_HALFH + 0.4, K.BB_H + 0.2), K.M1_HALFH - 0.6 -- histerese do desnível que ativa/desativa Subindo/Descendo (studs)
 K.BOX_PAD = 0.5 -- folga (studs) ao contar um alvo dentro da caixa do M1 no farm em grupo (o jogo usa partes que tocam a caixa; não calibrado)
--- v7: congelamento. No AbilityConfig, TimeStop e GojoVoid têm Freeze + PunchLaunch: o alvo fica com o atributo Frozen (CombatShared.Incapacitated o inclui)
--- e os socos do lançador acumulam um lançamento. O que o servidor faz com os meus M1 durante o congelamento NÃO foi verificado (só li os campos do config).
-K.FZ = { hold = 0 } -- hold: até quando um congelador recém-lançado pode estar prestes a congelar (nada mais é lançado até lá)
-K.fzE = nil         -- inimigo congelado e acertável deste tick (nil = sem congelamento)
-K.FZ_STAND = K.BB_R + 1.2 -- distância de soco contra alvo parado: fora do raio do BodyBlock, dentro da caixa do M1
-function K.isFreezer(c) return type(c.Freeze) == "number" and c.PunchLaunch ~= nil end
 
 -- Lobby/arena (coordenadas e raios do PvP Bot v13; fornecidos por você, não medidos por mim)
 K.LOBBY_POS = Vector3.new(103.21614837646484, 702.91015625, -12304.90625)
@@ -254,11 +187,9 @@ end
 
 ---------------------------------------------------------------- alvos
 local Hums, fr = {}, {}
-K.rayDirty = true -- v7: a lista de filtro dos raycasts só é refeita quando entra/sai humanoide
-for _, d in WS:GetDescendants() do if d.ClassName == "Humanoid" then Hums[d] = true end end
--- v7: ClassName em vez de IsA (Humanoid não tem subclasses): esses dois eventos disparam para TODO objeto criado/removido no Workspace (efeitos, projéteis, partículas)
-conn(WS.DescendantAdded, function(d) if d.ClassName == "Humanoid" then Hums[d] = true K.rayDirty = true end end)
-conn(WS.DescendantRemoving, function(d) if d.ClassName == "Humanoid" then Hums[d] = nil K.rayDirty = true end end)
+for _, d in WS:GetDescendants() do if d:IsA("Humanoid") then Hums[d] = true end end
+conn(WS.DescendantAdded, function(d) if d:IsA("Humanoid") then Hums[d] = true end end)
+conn(WS.DescendantRemoving, function(d) if d:IsA("Humanoid") then Hums[d] = nil end end)
 local function chkF(p) task.spawn(function() local ok, v = pcall(LP.IsFriendsWith, LP, p.UserId) fr[p] = ok and v end) end
 for _, p in Players:GetPlayers() do if p ~= LP then chkF(p) end end
 conn(Players.PlayerAdded, chkF)
@@ -492,7 +423,7 @@ local function plan(id, c)
 		dmg = type(c.Damage) == "number" and c.Damage or nil, -- só o campo Damage (os outros "...Damage" são parciais)
 		min = (c.Distance or c.Flight or (c.Speed and c.Time)) and 5 or 0, -- gap-closers não valem a pena colados
 		sustain = nOr(c.Stream, 0) + ((aim == "track") and nOr(c.Duration, 0) or 0), los = aim == "mouse" or aim == "track",
-		st = c.Startup or 0.3, vlim = vLimit(c, gap), fz = K.isFreezer(c),
+		st = c.Startup or 0.3, vlim = vLimit(c, gap),
 		del = nOr(c.StrikeDelay, 0) + nOr(c.HitDelay, 0) } -- atraso extra entre o fim do startup e o dano (só campos que existem no config)
 	PLAN[id] = p
 	return p
@@ -551,8 +482,8 @@ local rayP = RaycastParams.new()
 rayP.FilterType, rayP.IgnoreWater, rayP.RespectCanCollide = Enum.RaycastFilterType.Exclude, true, true
 local rayAt = 0
 local function updRay(now)
-	if now - rayAt < 0.5 or not K.rayDirty then return end
-	rayAt, K.rayDirty = now, false
+	if now - rayAt < 0.5 then return end
+	rayAt = now
 	local l = {}
 	for h in Hums do local m = h.Parent if m then l[#l + 1] = m end end
 	rayP.FilterDescendantsInstances = l
@@ -796,12 +727,10 @@ local function eligible(p, x)
 	if k == "buff" then return T ~= nil and x.d <= 35 end
 	if k == "heal" then return x.hp <= (f and 75 or S.HealAt) and (f or T == nil or x.d > 12 or x.hp <= 20) end
 	if k == "reactive" then return x.kind ~= nil or (f and T ~= nil and x.d <= 14) end
-	if not T or not T.hit or (x.blocked and not p.fz) then return false end -- alvo sem hit (ragdoll/imune) ou com block à frente: nada (congelador é explosão em raio: ignora o block)
+	if not T or not T.hit or x.blocked then return false end -- alvo sem hit (ragdoll/imune) ou com block à frente: nada
 	if not vertOK(p, T, x.r) then return false end -- alvo em outro nível (ou saindo dele até o fim do startup): nada
-	if S.PwrSafe and not p.fz and not K.powerSafe(T, os.clock(), x.stunOk, p) then return false end -- v6: stun/swing pendente/dash do alvo
+	if S.PwrSafe and not K.powerSafe(T, os.clock(), x.stunOk, p) then return false end -- v6: stun/swing pendente/dash do alvo
 	if k == "attack" then
-		-- v7: congelador (TimeStop...) sai de perto (<= 60% do raio, máx. 11 studs): o alvo certamente está dentro do raio e o avanço até ele é curto
-		if p.fz then return x.d <= (f and p.reach * 0.9 or math.min(p.reach * 0.6, 11)) end
 		if f then return x.d <= p.reach * 1.1 end
 		return x.d <= p.reach * S.Margin / 100 and (not p.los or not S.LoS or x.los)
 	end
@@ -818,8 +747,7 @@ local function useId(id, cf, p, r, T, now)
 	if ok and res then
 		pend[id] = now + holdOf(p, cf)
 		lastCast = id
-		if p.fz then K.FZ.hold = now + (cf.Startup or 0.3) + 0.5 end -- v7: congelador lançado: nenhum outro poder até o congelamento aparecer (ou 0.5 s após o startup)
-		if p.kind == "attack" and not p.fz then K.tlCast(id, T, now, (cf.Startup or 0.3) + ((p.speed and T) and T.d / p.speed or 0) + p.del) end
+		if p.kind == "attack" then K.tlCast(id, T, now, (cf.Startup or 0.3) + ((p.speed and T) and T.d / p.speed or 0) + p.del) end
 		-- compromisso com o cast: mira travada, sem M1/dash/strafe durante o startup (+ sustentação de feixes)
 		castUntil = now + math.min((cf.Startup or 0.3) + 0.15 + math.min(nOr(p.sustain, 0), 1.2), 1.5)
 		return true
@@ -840,26 +768,6 @@ local function allOnCd() -- todos os poderes equipados em cooldown?
 	return n > 0
 end
 K.WAIT_RELAX, K.WAIT_SKIP = 0.8, 2.0
--- v7: pontuação (maior = lança primeiro) entre os poderes prontos e elegíveis. Heurística minha, não calibrada no servidor:
--- buff > ataque (dano por segundo até o impacto: dano*10/(0.5+startup+atraso+voo); projétil lento perde valor contra alvo rápido; executa alvo fraco; bônus no alcance ideal) > gap-closer > util.
-function K.score(e, T, now)
-	local p, cf = e.p, e.cf
-	if p.kind == "buff" then return 400 end
-	if p.gap then return 30 end
-	if p.kind == "attack" then
-		local dmg = p.dmg or nOr(cf.Damage, nOr(cf.TickDamage, 4))
-		local flight = (p.speed and T) and math.max(T.d - 1, 0) / p.speed or 0
-		local s = dmg * 10 / (0.5 + (cf.Startup or 0.3) + p.del + flight)
-		if T then
-			if p.speed then s *= math.clamp(1 - flat(T.r.AssemblyLinearVelocity).Magnitude / (K.WALK * 5), 0.5, 1) end
-			if p.dmg and p.dmg >= T.h.Health then s += 1000 end
-			local fr = T.d / math.max(p.reach, 1)
-			if fr >= 0.25 and fr <= 0.8 then s *= 1.1 end
-		end
-		return s
-	end
-	return 20
-end
 -- Todos os slots equipados são usados. Cura e reativa saem quando a situação pede (fora da ordem).
 -- Ordem ligada: 1 > 2 > 3 (espera a vez; relaxa alcance/LoS após 0.8s e pula após 2s sem conseguir). Desligada: aleatório entre os prontos.
 local function botCast(c, r, T, x, now)
@@ -875,26 +783,11 @@ local function botCast(c, r, T, x, now)
 			if p.kind ~= "heal" and p.kind ~= "reactive" then rot[#rot + 1] = e end
 		end
 	end
-	-- v7: alvo congelado (ou congelador recém-lançado): nenhum outro poder. O Bot só avança e soca (cura apenas em emergência, vida <= 20%)
-	if K.fzE ~= nil or now < K.FZ.hold then
-		if x.hp <= 20 then
-			for _, e in ready do
-				if e.p.kind == "heal" and eligible(e.p, x) and useId(e.id, e.cf, e.p, r, T, now) then return true end
-			end
-		end
-		return false
-	end
 	for _, e in ready do
 		if (e.p.kind == "heal" or e.p.kind == "reactive") and eligible(e.p, x) and useId(e.id, e.cf, e.p, r, T, now) then return true end
 	end
 	-- poder cronometrado no ragdoll (v5): plano criado após o ragdoll do alvo; dispara para o impacto cair no fim da imunidade
 	if S.RagTime and T and K.rpStep(c, r, T, x, now) then return true end
-	-- v7: congelador (TimeStop...) é a abertura: pronto e elegível, sai antes da ordem/pontuação, para punir o alvo congelado com M1
-	if T and T.hit then
-		for _, e in ready do
-			if e.p.fz and eligible(e.p, x) and useId(e.id, e.cf, e.p, r, T, now) then return true end
-		end
-	end
 	-- fora da ordem: executar alvo fraco (poder com Damage >= vida do alvo, o de startup mais rápido) e anti-stun (qualquer ataque elegível)
 	if T and T.hit and not x.blocked then
 		local pk, ps
@@ -911,7 +804,7 @@ local function botCast(c, r, T, x, now)
 	if S.StunFit and T and T.hit and not x.blocked and K.stunFit(r, T, x, now) then return true end
 	local canWait = T ~= nil and T.hit and not x.blocked and vertOK({ vlim = 5, st = 0.3 }, T, r) and (not S.PwrSafe or K.powerSafe(T, now, false, nil)) -- só conta espera com alvo que pode levar hit e no mesmo nível
 	if not canWait then seq.wait = 0 end
-	if S.Smart or not S.BCombo then
+	if not S.BCombo then
 		local cand = {}
 		for _, e in ready do if eligible(e.p, x) then cand[#cand + 1] = e end end
 		if #cand > 0 then seq.wait = 0
@@ -924,14 +817,7 @@ local function botCast(c, r, T, x, now)
 			end
 		end
 		if #cand == 0 then return false end
-		local e
-		if S.Smart then
-			local bs
-			for _, c2 in cand do
-				local sc = K.score(c2, T, now)
-				if not bs or sc > bs then e, bs = c2, sc end
-			end
-		else e = cand[math.random(#cand)] end
+		local e = cand[math.random(#cand)]
 		return useId(e.id, e.cf, e.p, r, T, now)
 	end
 	if #rot == 0 then return false end
@@ -1011,14 +897,6 @@ local function chooseTarget(lst, r, now)
 	end
 	lockT = cur
 	return cur
-end
-function K.fzFind(lst) -- v7: inimigo congelado (atributo Frozen), acertável (sem ragdoll/imune) e mais perto, até 45 studs; só quem o Bot pode atacar
-	if not S.FreezeM1 then return nil end
-	local best
-	for _, e in lst do
-		if e.d <= 45 and e.hit and e.m:GetAttribute("Frozen") == true and allowedE(e) and (not best or e.d < best.d) then best = e end
-	end
-	return best
 end
 local function inBox(r, pos)
 	local look = flat(r.CFrame.LookVector)
@@ -1454,16 +1332,12 @@ end
 local function tick(c, h, r, now)
 	local bot = S.Bot
 	local grp = S.Group and not bot -- o Bot e o farm em grupo não dividem o movimento
-	if not (S.M1 or S.Aura or S.Block or S.Skills or bot or grp) then wantPunch, Tg, hl.Adornee = false, nil, nil K.G.pose, K.fzE = nil, nil return end
+	if not (S.M1 or S.Aura or S.Block or S.Skills or bot or grp) then wantPunch, Tg, hl.Adornee = false, nil, nil K.G.pose = nil return end
 	local doBlk, doDodge = S.Block or bot, bot
 
 	updRay(now)
 	list = scan(r, math.max(bot and S.Range or 0, S.Aura and S.AuraR or 0, grp and S.GroupR or 0, S.DetectR, (bot or S.Skills) and 150 or 0))
 	Tg = bot and chooseTarget(list, r, now) or nil
-	-- v7: inimigo congelado (Frozen) e acertável por perto vira o alvo na hora: o Bot avança e soca (fz = modo congelado ativo neste tick)
-	K.fzE = bot and K.fzFind(list) or nil
-	if K.fzE and (not Tg or Tg.m ~= K.fzE.m) then Tg = lockOn(K.fzE, now) end
-	local fz = K.fzE ~= nil
 	hl.Adornee = (bot and Tg) and Tg.m or nil
 
 	wantPunch = false
@@ -1491,7 +1365,7 @@ local function tick(c, h, r, now)
 	if bot and Tg then
 		local sw = swingEdges(h)
 		if sw then onSwing(r, Tg, sw, now) end
-		spent = not fz and stunSpent(Tg, now) -- congelado não conta corrente de stun
+		spent = stunSpent(Tg, now)
 	end
 	local x -- contexto das decisões de poder do Bot
 	if bot then
@@ -1501,7 +1375,7 @@ local function tick(c, h, r, now)
 	end
 
 	-- reação a ameaça: esquiva lateral (Bot) ou bloqueio
-	if kind and th and not fz then -- v7: com alvo congelado não esquiva nem bloqueia (cada reação cancelaria socos)
+	if kind and th then
 		if bot and kind == "skill" and canDash and dashReady("side", now) then
 			local away = safeUnit(flat(pos - th.r.Position))
 			if away ~= Vector3.zero then
@@ -1536,7 +1410,7 @@ local function tick(c, h, r, now)
 		local ady = math.abs(T.r.Position.Y - pos.Y)
 		local m = B.mode
 		-- esquiva ao tomar dano
-		if not dashDec and not fz and canDash and now - hurtAt <= 0.3 and T.d <= K.M1_R + 3 and dashReady("side", now) then
+		if not dashDec and canDash and now - hurtAt <= 0.3 and T.d <= K.M1_R + 3 and dashReady("side", now) then
 			local sd = safeUnit(B.right * B.sideToward)
 			if sd ~= Vector3.zero and dashClear(pos, sd, K.DASH_SIDE) then dashDec = { "side", sd } hurtAt = -1e9 end
 		end
@@ -1546,12 +1420,12 @@ local function tick(c, h, r, now)
 			if bd ~= Vector3.zero and dashClear(pos, bd, K.DASH_SIDE) then dashDec = { "back", bd } end
 		end
 		-- v6: dash em arco até as costas do alvo (principalmente contra Block); nunca recua. Só no mesmo nível.
-		if not dashDec and not fz and S.Guard and canDash and not K.RP and m ~= "Recuando" and T.hit and not B.onWanted and B.los and ady <= 5 then
+		if not dashDec and S.Guard and canDash and not K.RP and m ~= "Recuando" and T.hit and not B.onWanted and B.los and ady <= 5 then
 			local fdsh = K.flankDash(r, T, now)
 			if fdsh then dashDec = fdsh K.dg.flank += 1 end
 		end
 		-- dash para as costas do alvo (v5; só com o Flanco agressivo desligado)
-		if not dashDec and not fz and not S.Guard and canDash and not K.RP and m ~= "Recuando" and m ~= "Aguardando" and T.hit and not B.onWanted and B.los and ady <= 5 then
+		if not dashDec and not S.Guard and canDash and not K.RP and m ~= "Recuando" and m ~= "Aguardando" and T.hit and not B.onWanted and B.los and ady <= 5 then
 			local P = Vector3.new(B.ep.X + B.dirWant.X * 3.4, pos.Y, B.ep.Z + B.dirWant.Z * 3.4)
 			local v = flat(P - pos)
 			local Lv = v.Magnitude
@@ -1563,7 +1437,7 @@ local function tick(c, h, r, now)
 			end
 		end
 		-- dash para alcançar (só no mesmo nível)
-		if not dashDec and canDash and m == "Perseguindo" and B.mv.Magnitude > 0.3 and T.d >= (fz and 11 or S.DashGap) and T.d <= 120
+		if not dashDec and canDash and m == "Perseguindo" and B.mv.Magnitude > 0.3 and T.d >= S.DashGap and T.d <= 120
 			and ady <= 5 and dashReady("front", now) then
 			local dd = safeUnit(flat(B.mv))
 			local dlen = math.min(K.DASH_DIST, T.d + 2)
@@ -1581,7 +1455,7 @@ local function tick(c, h, r, now)
 			local aim = tpos(T.m, K.M1_START)
 			if aim and inBox(r, aim) then wantPunch = true end
 		end
-		if fz then blockUntil = 0 elseif now < blockUntil then wantPunch = false end -- v7: congelado = soco contínuo, sem bloqueio pendente
+		if now < blockUntil then wantPunch = false end
 	end
 
 	-- poderes
@@ -1685,11 +1559,10 @@ local function botMove(dt)
 	end
 
 	local immune = not e.hit
-	local frozenT = K.fzE ~= nil and K.fzE.m == e.m -- v7: alvo congelado: não bloqueia nem reage
 	local eLook = safeUnit(flat(hr.CFrame.LookVector), -fwd)
 	local toMe = safeUnit(flat(pos - ep), -fwd)
 	local frontBlocked = false
-	if not frozenT and e.m:GetAttribute("Blocking") == true then frontBlocked = eLook:Dot(toMe) >= K.BLOCK_COS - 0.12 end
+	if e.m:GetAttribute("Blocking") == true then frontBlocked = eLook:Dot(toMe) >= K.BLOCK_COS - 0.12 end
 	local dirWant = -eLook
 	local sideToward = (toMe:Cross(Vector3.yAxis):Dot(dirWant) >= 0) and -1 or 1
 	-- lado do flanco travado por 0,7 s (o valor geométrico oscila quando o alvo gira e fazia o Bot ir e voltar)
@@ -1707,7 +1580,7 @@ local function botMove(dt)
 
 	local goal = dest
 	local guardT = S.Guard and e.m:GetAttribute("Blocking") == true -- v6: alvo em guarda: o arco de flanco começa de mais longe e vai mais fundo
-	if not frozenT and fdist < (guardT and 26 or 14) and B.los and not immune and ady <= 5 and not onWanted and eLook:Dot(toMe) > 0.1 and not vert then -- flanco (só no mesmo nível)
+	if fdist < (guardT and 26 or 14) and B.los and not immune and ady <= 5 and not onWanted and eLook:Dot(toMe) > 0.1 and not vert then -- flanco (só no mesmo nível)
 		local ang = math.atan2(toMe:Cross(dirWant).Y, toMe:Dot(dirWant))
 		local lim = math.rad(guardT and 75 or 40)
 		local nd = CFrame.Angles(0, math.clamp(ang, -lim, lim), 0):VectorToWorldSpace(toMe)
@@ -1718,17 +1591,7 @@ local function botMove(dt)
 
 	local mv, mode, chasing = Vector3.zero, "Lutando", false
 	local chk = true
-	if frozenT then
-		-- v7: alvo congelado não reage: vai direto (caminho/pulo se preciso) até a distância de soco e fica parado nela, sem strafe, flanco ou recuo
-		chk = fdist > K.M1_R
-		if fdist > K.FZ_STAND + 1 or ady > 4 then
-			mode, chasing = "Perseguindo", true
-			mv = steer(r, h, dest, now)
-		else
-			mode = "Socando congelado"
-			if fdist > K.FZ_STAND then mv = fwd * math.clamp((fdist - K.FZ_STAND) / 1.5, 0, 1) end
-		end
-	elseif hp <= S.RetreatAt / 100 and ehp > hp and fdist < 18 then
+	if hp <= S.RetreatAt / 100 and ehp > hp and fdist < 18 then
 		mode = "Recuando"
 		mv = safeUnit(-fwd + right * B.strafe * 0.5)
 	elseif K.RP and K.RP.W and not vert then
@@ -1897,7 +1760,7 @@ local function botReset()
 	B.fs, B.fsUntil, B.vert, B.vertAt = nil, 0, false, 0
 	chaseAt, seq.s, seq.wait, stuckSince, lastPos, B.cmv = 0, 1, 0, nil, nil, nil
 	castUntil, camTrv, camTrvAt = 0, false, 0
-	K.RP, K.fzE, K.FZ.hold = nil, nil, 0
+	K.RP = nil
 	resetPath()
 	pcall(function() hl.Adornee = nil end)
 	local _, h = me()
@@ -1913,11 +1776,23 @@ local function setBot(v)
 	if TG.Bot then pcall(function() TG.Bot:Set(v) end) end
 end
 
----------------------------------------------------------------- botão BOT (criado no topo do script) e HUD
+---------------------------------------------------------------- botão flutuante, botão BOT e HUD
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AFBtn", false, 999
+pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+if not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
+local b = Instance.new("TextButton")
+b.Size, b.Position, b.Text, b.Font, b.TextSize = UDim2.fromOffset(46, 46), UDim2.new(0, 8, 0.3, 0), "AF", Enum.Font.GothamBold, 16
+b.BackgroundColor3, b.TextColor3, b.Parent = Color3.fromRGB(30, 30, 36), Color3.new(1, 1, 1), gui
+Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+
+local bb = Instance.new("TextButton") -- ON/OFF do Bot (arrastável)
+bb.Size, bb.Position, bb.Font, bb.TextSize, bb.TextColor3 = UDim2.fromOffset(110, 34), UDim2.fromOffset(60, 172), Enum.Font.GothamBold, 14, Color3.new(1, 1, 1)
+bb.Parent = gui
+Instance.new("UICorner", bb).CornerRadius = UDim.new(0, 8)
 btnRefresh = function()
 	bb.Text = S.Bot and "BOT: ON" or "BOT: OFF"
 	bb.BackgroundColor3 = S.Bot and Color3.fromRGB(40, 160, 70) or Color3.fromRGB(180, 50, 50)
-	if K.paints then for _, f in K.paints do f() end end -- repinta o painel nativo de reserva
 end
 btnRefresh()
 do
@@ -1947,18 +1822,12 @@ end
 local function buildUI() -- função própria: o limite de 200 locais do Luau vale por função
 local Win = Rayfield:CreateWindow({ Name = "AutoFight", LoadingTitle = "AutoFight", LoadingSubtitle = "Rayfield • mobile",
 	ConfigurationSaving = { Enabled = false }, KeySystem = false, DisableRayfieldPrompts = true, DisableBuildWarnings = true })
-local function tog(tab, name, key, cb) -- v7: um elemento que falhe não derruba o resto do menu
-	local ok, err = pcall(function()
-		TG[key] = tab:CreateToggle({ Name = name, CurrentValue = S[key], Callback = function(v) S[key] = v if cb then cb(v) end end })
-	end)
-	if not ok then warn("[AF] toggle '" .. name .. "' falhou:", err) end
+local function tog(tab, name, key, cb)
+	TG[key] = tab:CreateToggle({ Name = name, CurrentValue = S[key], Callback = function(v) S[key] = v if cb then cb(v) end end })
 end
 local function sld(tab, name, key, lo, hi, step, suf, cb)
-	local ok, err = pcall(function()
-		tab:CreateSlider({ Name = name, Range = { lo, hi }, Increment = step, Suffix = suf or "", CurrentValue = S[key],
-			Callback = function(v) S[key] = v if cb then cb(v) end end })
-	end)
-	if not ok then warn("[AF] slider '" .. name .. "' falhou:", err) end
+	tab:CreateSlider({ Name = name, Range = { lo, hi }, Increment = step, Suffix = suf or "", CurrentValue = S[key],
+		Callback = function(v) S[key] = v if cb then cb(v) end end })
 end
 local function toSet(o)
 	local t = {}
@@ -2002,7 +1871,7 @@ t2:CreateButton({ Name = "Ver habilidades equipadas e classificação", Callback
 		local cf = type(id) == "string" and AC.Abilities[id]
 		if cf then
 			local p = PLAN[id] or plan(id, cf)
-			t[#t + 1] = ("%d: %s → %s%s%s / mira %s / alc. %s / ΔY máx %s"):format(s, id, p.kind, (p.gap and " (gap)" or "") .. (p.fz and " (congelador)" or ""), (p.kind == "heal" or p.kind == "reactive") and " (fora da ordem)" or "", p.aim, p.reach > 0 and p.reach or "-", p.vlim)
+			t[#t + 1] = ("%d: %s → %s%s%s / mira %s / alc. %s / ΔY máx %s"):format(s, id, p.kind, p.gap and " (gap)" or "", (p.kind == "heal" or p.kind == "reactive") and " (fora da ordem)" or "", p.aim, p.reach > 0 and p.reach or "-", p.vlim)
 		else t[#t + 1] = s .. ": vazio" end
 	end
 	note("Slots", table.concat(t, "\n"))
@@ -2010,9 +1879,97 @@ end })
 
 local t3 = Win:CreateTab("Bot")
 tog(t3, "Bot de combate", "Bot", applyBot)
-tog(t3, "Congelado (TimeStop etc.): avançar e socar, sem outros poderes", "FreezeM1")
-tog(t3, "Escolha inteligente de poderes (pontuação; ignora a ordem)", "Smart")
-tog(t3, "Poderes em ordem (1 → 2 → 3) — só vale com a escolha inteligente desligada", "BCombo", function() seq.s, seq.wait = 1, 0 end)
+tog(t3, "Poderes em ordem (1 → 2 → 3)", "BCombo", function() seq.s, seq.wait = 1, 0 end)
 tog(t3, "Flanco agressivo contra Block (corre/dash por trás, não recua)", "Guard")
 tog(t3, "Poderes só em alvo acertável (sem stun/ragdoll/imune/swing pendente)", "PwrSafe")
-tog(t3, "Verificar a mira com o MouseAim do jogo antes do poder
+tog(t3, "Verificar a mira com o MouseAim do jogo antes do poder", "AimCheck")
+tog(t3, "Poder encaixado no stun (v5, arriscado)", "StunFit")
+tog(t3, "Poder cronometrado no ragdoll (v5, arriscado)", "RagTime", function(v) if not v then K.RP = nil end end)
+t3:CreateButton({ Name = "Acerto por poder (servidor)", Callback = function()
+	if K.tl.off then note("Acerto", "BridgeKet/Ability indisponível: sem telemetria.") return end
+	local l = {}
+	for id, s in K.tl.st do
+		local w = {}
+		for k, v in s.why do w[#w + 1] = k .. "=" .. v end
+		l[#l + 1] = ("%s: %d casts, %d acertos, %d erros%s"):format(id, s.c, s.h, s.m, #w > 0 and (" [erros: " .. table.concat(w, ", ") .. "]") or "")
+	end
+	table.sort(l)
+	note("Acerto (rejeitados: " .. K.tl.rej .. ")", #l > 0 and table.concat(l, "\n") or "sem dados ainda")
+end })
+t3:CreateButton({ Name = "Diagnóstico v6 (mira e flanco)", Callback = function()
+	note("v6", ("Mira aprovada: %d\nMira reprovada (poder segurado): %d\nDashes de flanco: %d"):format(K.dg.aimOk, K.dg.aimBad, K.dg.flank))
+end })
+t3:CreateParagraph({ Title = "Como funciona", Content = "Tudo é automático e integrado. O Bot só luta contra jogadores (NPCs são ignorados) e segue o mesmo alvo até o fim; só troca se ele morrer, ficar inválido, inalcançável ou longe demais. Escolhe o próximo alvo por distância, vida e desnível de altura. Perseguição: caminho/pulo em degraus (Subindo/Descendo), pouso previsto quando o alvo está no ar, sem dash fora do mesmo nível e sem cair no vazio. Poderes: só com o alvo no mesmo nível (ΔY dentro da hitbox do poder, agora e no fim do startup), sem ragdoll/imune/Counter e sem block à frente; ao lançar, trava a mira, solta o M1 e não anda de lado nem dá dash até o cast terminar. Ordem ligada = slots 1 → 2 → 3; desligada = qualquer poder disponível. Cura e reativa saem quando a situação pede. Também: anti-stun, anti-counter, executar alvo fraco, flanco, recuo com pouca vida, esquiva e bloqueio automáticos, espera de 0,5 s após o alvo levantar do ragdoll. Na aba Alvos, Focar primeiro dá prioridade a jogadores específicos." })
+t3:CreateParagraph({ Title = "Novo na v6", Content = "Poderes só saem com o alvo acertável: nada em Stunned/Ragdolled/Imune/Counter, nada com meu M1 prestes a conectar (ele atordoaria/ragdollaria o alvo antes do poder chegar) e nada em alvo no meio de um dash. Antes de lançar, a mira é conferida com o MouseAim do próprio jogo. Contra Block, o Bot não recua: corre em órbita fechada até as costas e, a meia distância (~12–22 studs), usa dash em arco para cair atrás do alvo. Poder no stun e poder no ragdoll (v5) ficaram como toggles desligados. Tolerâncias são palpites iniciais; o que o servidor valida não foi verificado." })
+t3:CreateParagraph({ Title = "Novo na v5", Content = "Poder no stun: depois de um M1 que atordoou o alvo, lança o poder de maior dano (≥ dano do M1) cujo startup + voo + ping cabe nos 0,65 s de Stun.Time. Poder no ragdoll: depois do finisher, prevê o ponto de pouso, espera fora do BodyBlock (modo \"Esperando pouso\") e dispara para o impacto cair no fim da imunidade de 0,5 s. Os tempos vêm do CombatConfig e da borda dos atributos vistos no cliente; o servidor pode divergir (não verificado). Nenhum dos dois é toggle: ficam sempre ativos com o Bot." })
+
+local t4 = Win:CreateTab("Alvos")
+tog(t4, "Jogadores", "TP")
+tog(t4, "NPCs / bonecos de treino (farm de Hits) — só Auto M1/Kill Aura/Farm em grupo; o Bot ignora NPCs", "TN")
+tog(t4, "Ignorar amigos", "Friends")
+local ddChosen = t4:CreateDropdown({ Name = "Lutar só contra (vazio = todos)", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true,
+	Callback = function(o) S.Chosen = toSet(o) end })
+local ddIgnored = t4:CreateDropdown({ Name = "Nunca lutar contra", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true,
+	Callback = function(o) S.Ignored = toSet(o) end })
+local ddFocus = t4:CreateDropdown({ Name = "Focar primeiro (prioridade)", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true,
+	Callback = function(o) S.Focus = toSet(o) end })
+local function refreshPlayers()
+	local o = plrOptions()
+	pcall(function() ddFocus:Refresh(o) end)
+	pcall(function() ddChosen:Refresh(o) end)
+	pcall(function() ddIgnored:Refresh(o) end)
+end
+t4:CreateButton({ Name = "Atualizar lista de jogadores", Callback = refreshPlayers })
+do
+	local q = false
+	local function queue() if q then return end q = true task.delay(0.4, function() q = false refreshPlayers() end) end
+	conn(Players.PlayerAdded, queue)
+	conn(Players.PlayerRemoving, queue)
+end
+
+local t6 = Win:CreateTab("ESP e Farm")
+t6:CreateSection("ESP de estado")
+tog(t6, "ESP de estado (Ragdoll / Stun / Imune com tempo)", "StateESP")
+sld(t6, "Alcance do ESP", "EspR", 20, 250, 5, " studs")
+t6:CreateParagraph({ Title = "Leitura", Content = "O jogo só expõe booleans. O tempo mostrado é a duração do CombatConfig menos o tempo desde que o cliente viu o atributo ligar. \"~\" = estimado; sem \"~\" = ragdoll do meu finisher. \"+0.12s\" = passou do estimado e o atributo ainda não caiu. Ragdoll de origem desconhecida usa 1,1 s (normal) ou 1,5 s (se a velocidade inicial parecer de finisher); poderes têm ragdoll próprio." })
+t6:CreateSection("Farm de Hits em grupo")
+tog(t6, "Farm de Hits em grupo (anda e vira para encaixar vários alvos na caixa)", "Group", function(v) if v then K.groupStart() else K.groupStop() end end)
+sld(t6, "Raio de busca de alvos", "GroupR", 10, 80, 1, " studs")
+sld(t6, "Mínimo de alvos para socar (usa menos se não houver)", "GroupMin", 1, 6, 1, "")
+t6:CreateButton({ Name = "Diagnóstico do farm em grupo", Callback = function()
+	local g, hv = K.G, K.hitsVal()
+	local gain = (hv and g.h0) and (hv - g.h0) or nil
+	note("Farm em grupo", ("Golpes: %d\nAlvos previstos na caixa (soma): %d%s\nHits da stat: %s\nA stat vem do servidor: se o ganho ficar bem abaixo do previsto, o servidor (ou o loop de partes do jogo) limita o multi-hit.")
+		:format(g.sw, g.pred, g.sw > 0 and (" (%.2f/golpe)"):format(g.pred / g.sw) or "", gain and tostring(gain) or "leaderstats.Hits indisponível"))
+end })
+t6:CreateParagraph({ Title = "Atenção", Content = "O farm em grupo anda de verdade (sem teleporte) e fica desligado enquanto o Bot estiver ligado. Ele usa as regras da aba Alvos (NPCs só se \"NPCs / bonecos\" estiver ligado). Não sei se o servidor valida vários alvos por golpe: o diagnóstico compara o previsto com o ganho real da stat Hits." })
+
+local t5 = Win:CreateTab("Extras")
+t5:CreateButton({ Name = "Desligar tudo", Callback = function()
+	for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP" } do if TG[k] then TG[k]:Set(false) end end
+end })
+t5:CreateButton({ Name = "Descarregar script", Callback = function() if G.AF_STOP then G.AF_STOP() end end })
+
+b.Activated:Connect(function() pcall(function() Rayfield:SetVisibility(not Rayfield:IsVisible()) end) end)
+end
+buildUI()
+
+---------------------------------------------------------------- limpeza
+G.AF_STOP = function()
+	G.AF_STOP = nil
+	S.Bot, S.Group, S.StateESP = false, false, false
+	for _, c in conns do pcall(c.Disconnect, c) end
+	pcall(RS.UnbindFromRenderStep, RS, "AF_Cam")
+	pcall(RS.UnbindFromRenderStep, RS, "AF_Move")
+	wantPunch, blockUntil = false, 0
+	setPunch(false) setBlock(false)
+	K.groupStop()
+	local _, h = me()
+	if h then pcall(function() if autoRot then h.AutoRotate = true end h:Move(Vector3.zero, false) end) end
+	for _, f in cleanups do pcall(f) end
+	pcall(function() hl:Destroy() end)
+	pcall(function() gui:Destroy() end)
+	pcall(function() Rayfield:Destroy() end)
+end
+cfg()
+note("AutoFight", "Carregado (v6.1). Botão AF abre o menu; botão BOT liga/desliga o Bot (arrastável).")
