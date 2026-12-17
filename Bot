@@ -9,11 +9,12 @@ Requer: executor Luau com require() de ModuleScript, loadstring e HttpGet.
 Módulos usados: CombatController, AbilityController, CombatConfig, CombatShared, AbilityConfig, HotbarAPI, BridgeKet. ]]
 local G = (getgenv and getgenv()) or _G
 if G.AF_STOP then pcall(G.AF_STOP) end
+if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
 
 local Players, RS, UIS, RepS, WS, PFS = game:GetService("Players"), game:GetService("RunService"),
 	game:GetService("UserInputService"), game:GetService("ReplicatedStorage"), game:GetService("Workspace"),
 	game:GetService("PathfindingService")
-local LP = Players.LocalPlayer
+local LP = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local conns, cleanups = {}, {}
 local function conn(sig, fn) local c = sig:Connect(fn) conns[#conns + 1] = c return c end
 local function onStop(fn) cleanups[#cleanups + 1] = fn end
@@ -21,22 +22,46 @@ local function onStop(fn) cleanups[#cleanups + 1] = fn end
 local function sysNote(t, c)
 	pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = t, Text = c, Duration = 8 }) end)
 end
-local Rayfield
+if getgenv then
+	pcall(function()
+		local gg = getgenv()
+		gg.DISABLE_RAYFIELD_REQUESTS = true
+		gg.RAYFIELD_ANALYTICS = false
+	end)
+end
+local Rayfield, rayErr
 for _, url in {
 	"https://sirius.menu/rayfield",
+	"https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/refs/heads/main/source.lua",
 	"https://raw.githubusercontent.com/SiriusSoftwareLtd/Rayfield/main/source.lua",
-	"https://raw.githubusercontent.com/shlexware/Rayfield/main/source",
 } do
-	local okR, res = pcall(function() return loadstring(game:HttpGet(url))() end)
-	if okR and type(res) == "table" and type(res.CreateWindow) == "function" then Rayfield = res break end
+	local okG, src = pcall(function() return game:HttpGet(url) end)
+	if okG and type(src) == "string" and #src > 1000 then
+		local okL, fn = pcall(loadstring, src)
+		if okL and type(fn) == "function" then
+			local okR, res = pcall(fn)
+			if okR and type(res) == "table" and type(res.CreateWindow) == "function" then
+				Rayfield = res
+				break
+			elseif not okR then
+				rayErr = tostring(res)
+			end
+		elseif not okL then
+			rayErr = tostring(fn)
+		end
+	elseif not okG then
+		rayErr = tostring(src)
+	end
 end
 if not Rayfield then
-	sysNote("AutoFight", "Falha ao baixar a UI (Rayfield). Verifique a internet/executor.")
-	return warn("[AF] Rayfield não carregou")
+	warn("[AF] Rayfield indisponível, usando menu integrado:", rayErr or "HttpGet/GetObjects falhou")
 end
 local function note(t, c)
-	local ok = pcall(function() Rayfield:Notify({ Title = t, Content = c, Duration = 6 }) end)
-	if not ok then sysNote(t, c) end
+	if Rayfield and type(Rayfield.Notify) == "function" then
+		local ok = pcall(function() Rayfield:Notify({ Title = t, Content = c, Duration = 6 }) end)
+		if ok then return end
+	end
+	sysNote(t, c)
 end
 
 ---------------------------------------------------------------- módulos do jogo
@@ -2168,149 +2193,348 @@ do
 		setBot(not S.Bot)
 	end)
 end
----------------------------------------------------------------- interface (Rayfield)
-local function buildUI() -- função própria: o limite de 200 locais do Luau vale por função
-local Win = Rayfield:CreateWindow({ Name = "AutoFight", LoadingTitle = "AutoFight", LoadingSubtitle = "Rayfield • mobile",
-	ConfigurationSaving = { Enabled = false }, KeySystem = false, DisableRayfieldPrompts = true, DisableBuildWarnings = true })
-local function tog(tab, name, key, cb)
-	TG[key] = tab:CreateToggle({ Name = name, CurrentValue = S[key], Callback = function(v) S[key] = v if cb then cb(v) end end })
-end
-local function sld(tab, name, key, lo, hi, step, suf, cb)
-	tab:CreateSlider({ Name = name, Range = { lo, hi }, Increment = step, Suffix = suf or "", CurrentValue = S[key],
-		Callback = function(v) S[key] = v if cb then cb(v) end end })
-end
+---------------------------------------------------------------- interface (Rayfield + fallback integrado)
 local function toSet(o)
 	local t = {}
-	if type(o) == "table" then for _, v in o do if v ~= "None" then t[v] = true end end
-	elseif type(o) == "string" and o ~= "None" then t[o] = true end
+	if type(o) == "table" then
+		for _, v in o do if v ~= "None" and v ~= "Nenhum jogador" then t[v] = true end end
+	elseif type(o) == "string" and o ~= "None" and o ~= "Nenhum jogador" then
+		t[o] = true
+	end
 	return t
 end
 local function plrOptions()
 	local l = {}
 	for _, p in Players:GetPlayers() do if p ~= LP then l[#l + 1] = lbl(p) end end
 	table.sort(l)
+	if #l == 0 then l[1] = "Nenhum jogador" end
 	return l
 end
 
-local t1 = Win:CreateTab("Combate")
-t1:CreateSection("Auto M1")
-tog(t1, "Auto M1", "M1")
-tog(t1, "Só com inimigo no alcance do hitbox", "M1Near")
-sld(t1, "Cooldown do M1 (100% = original)", "M1Mul", 30, 100, 5, "%", cfg)
-t1:CreateParagraph({ Title = "Nota", Content = "100% = velocidade máxima aceita pelo cliente (o jogo chama o M1 todo frame). Abaixo de 100% só altera o cliente; o servidor pode ignorar esses golpes (não verificado)." })
-t1:CreateSection("Dash")
-tog(t1, "Dash sem cooldown (cliente)", "NoDash", cfg)
-t1:CreateSection("Kill Aura")
-tog(t1, "Kill Aura", "Aura")
-sld(t1, "Raio", "AuraR", 4, 14, 1, " studs")
-tog(t1, "Virar para o alvo", "AuraFace")
-t1:CreateSection("Auto Block")
-tog(t1, "Auto Block (sempre bloqueia ao detectar)", "Block")
-sld(t1, "Alcance de detecção", "DetectR", 8, 60, 1, " studs")
-sld(t1, "Tempo segurando o bloqueio", "BlockHold", 0.3, 1.5, 0.05, " s")
-sld(t1, "Bloqueio preventivo (0 = desligado)", "Pre", 0, 14, 1, " studs")
-tog(t1, "Detectar qualquer ação inimiga (genérico)", "Generic")
+function K.buildFallbackUI(why)
+	local f = Instance.new("Frame")
+	f.Name, f.Size, f.Position = "AFPanel", UDim2.fromOffset(330, 390), UDim2.new(0.5, -165, 0.5, -195)
+	f.BackgroundColor3, f.BorderSizePixel, f.Visible, f.Parent = Color3.fromRGB(20, 22, 28), 0, true, gui
+	Instance.new("UICorner", f).CornerRadius = UDim.new(0, 12)
+	local st = Instance.new("UIStroke", f)
+	st.Color, st.Thickness = Color3.fromRGB(55, 65, 82), 1
 
-local t2 = Win:CreateTab("Habilidades")
-tog(t2, "Auto Skills (avulso, sem o Bot)", "Skills")
-t2:CreateButton({ Name = "Ver habilidades equipadas e classificação", Callback = function()
-	local t = {}
-	for s = 1, Hotbar.SLOT_COUNT do
-		local d = Hotbar.GetSlot(s)
-		local id = d and d.Id
-		local cf = type(id) == "string" and AC.Abilities[id]
-		if cf then
-			local p = PLAN[id] or plan(id, cf)
-			t[#t + 1] = ("%d: %s → %s%s%s / mira %s / alc. %s / ΔY máx %s"):format(s, id, p.kind, p.gap and " (gap)" or "", (p.kind == "heal" or p.kind == "reactive") and " (fora da ordem)" or "", p.aim, p.reach > 0 and p.reach or "-", p.vlim)
-		else t[#t + 1] = s .. ": vazio" end
+	local hdr = Instance.new("Frame", f)
+	hdr.Size, hdr.BackgroundColor3, hdr.BorderSizePixel = UDim2.new(1, 0, 0, 36), Color3.fromRGB(28, 32, 42), 0
+	Instance.new("UICorner", hdr).CornerRadius = UDim.new(0, 12)
+	local ttl = Instance.new("TextLabel", hdr)
+	ttl.Size, ttl.Position, ttl.BackgroundTransparency = UDim2.new(1, -44, 1, 0), UDim2.fromOffset(12, 0), 1
+	ttl.Font, ttl.TextSize, ttl.TextXAlignment = Enum.Font.GothamBold, 14, Enum.TextXAlignment.Left
+	ttl.TextColor3, ttl.Text = Color3.fromRGB(235, 240, 248), "AutoFight v8 (Menu Integrado)"
+
+	local cls = Instance.new("TextButton", hdr)
+	cls.Size, cls.Position, cls.BackgroundColor3 = UDim2.fromOffset(26, 26), UDim2.new(1, -31, 0, 5), Color3.fromRGB(48, 54, 68)
+	cls.Font, cls.TextSize, cls.TextColor3, cls.Text = Enum.Font.GothamBold, 13, Color3.new(1, 1, 1), "X"
+	Instance.new("UICorner", cls).CornerRadius = UDim.new(0, 6)
+	conn(cls.Activated, function() f.Visible = false end)
+
+	do
+		local dIn, dStart, dPos
+		conn(hdr.InputBegan, function(inp)
+			if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+				dIn, dStart, dPos = inp, inp.Position, f.Position
+				local c
+				c = inp.Changed:Connect(function() if inp.UserInputState == Enum.UserInputState.End then dIn = nil c:Disconnect() end end)
+			end
+		end)
+		conn(UIS.InputChanged, function(inp)
+			if dIn and (inp == dIn or inp.UserInputType == Enum.UserInputType.MouseMovement) then
+				local dl = inp.Position - dStart
+				f.Position = UDim2.fromOffset(dPos.X.Offset + dl.X, dPos.Y.Offset + dl.Y)
+			end
+		end)
 	end
-	note("Slots", table.concat(t, "\n"))
-end })
 
-local t3 = Win:CreateTab("Bot")
-tog(t3, "Bot de combate", "Bot", applyBot)
-tog(t3, "Esquiva e contra-ataque ágil (v7: dash em M1/skills + pulo evasivo)", "SmartDodge")
-tog(t3, "Perseguir pouso pós-finisher com dash (v7)", "PostRagChase")
-tog(t3, "M1 oportunista em outro alvo enquanto o principal está imune (v7)", "MultiPunish")
-tog(t3, "Poderes quebra-block contra alvos bloqueando (v8)", "BreakBlock")
-tog(t3, "Recast inteligente (TimeBomb, ChargeShot, IceBlock, Awakening) (v8)", "SmartRecast")
-tog(t3, "Pressão de Ring-Out na borda e fuga de borda (v8)", "RingOut")
-tog(t3, "Poderes em ordem (1 → 2 → 3)", "BCombo", function() seq.s, seq.wait = 1, 0 end)
-tog(t3, "Flanco agressivo contra Block (corre/dash por trás, não recua)", "Guard")
-tog(t3, "Poderes só em alvo acertável (sem stun/ragdoll/imune/swing pendente)", "PwrSafe")
-tog(t3, "Verificar a mira com o MouseAim do jogo antes do poder", "AimCheck")
-tog(t3, "Poder encaixado no stun (v5, arriscado)", "StunFit")
-tog(t3, "Poder cronometrado no ragdoll (v5, arriscado)", "RagTime", function(v) if not v then K.RP = nil end end)
-t3:CreateButton({ Name = "Acerto por poder (servidor)", Callback = function()
-	if K.tl.off then note("Acerto", "BridgeKet/Ability indisponível: sem telemetria.") return end
-	local l = {}
-	for id, s in K.tl.st do
-		local w = {}
-		for k, v in s.why do w[#w + 1] = k .. "=" .. v end
-		l[#l + 1] = ("%s: %d casts, %d acertos, %d erros%s"):format(id, s.c, s.h, s.m, #w > 0 and (" [erros: " .. table.concat(w, ", ") .. "]") or "")
+	local sc = Instance.new("ScrollingFrame", f)
+	sc.Size, sc.Position, sc.BackgroundTransparency = UDim2.new(1, -12, 1, -46), UDim2.fromOffset(6, 40), 1
+	sc.ScrollBarThickness, sc.BorderSizePixel, sc.AutomaticCanvasSize = 4, 0, Enum.AutomaticSize.Y
+	sc.CanvasSize = UDim2.fromOffset(0, 0)
+	local lay = Instance.new("UIListLayout", sc)
+	lay.Padding, lay.SortOrder = UDim.new(0, 6), Enum.SortOrder.LayoutOrder
+
+	local ord = 0
+	local function addSec(txt)
+		ord += 1
+		local l = Instance.new("TextLabel", sc)
+		l.LayoutOrder, l.Size, l.BackgroundTransparency = ord, UDim2.new(1, -6, 0, 22), 1
+		l.Font, l.TextSize, l.TextXAlignment = Enum.Font.GothamBold, 12, Enum.TextXAlignment.Left
+		l.TextColor3, l.Text = Color3.fromRGB(120, 175, 255), "  " .. txt
 	end
-	table.sort(l)
-	note("Acerto (rejeitados: " .. K.tl.rej .. ")", #l > 0 and table.concat(l, "\n") or "sem dados ainda")
-end })
-t3:CreateButton({ Name = "Diagnóstico v6 (mira e flanco)", Callback = function()
-	note("v6", ("Mira aprovada: %d\nMira reprovada (poder segurado): %d\nDashes de flanco: %d"):format(K.dg.aimOk, K.dg.aimBad, K.dg.flank))
-end })
-t3:CreateParagraph({ Title = "Novo na v8 (módulos do jogo)", Content = "Integração completa via BridgeKet (Combat + Ability): detecta em 0ms todas as 120+ habilidades, M1s e dashes inimigos. Nunca bloqueia golpes Quebra-Block/Grab/Freeze (esquiva de lado), quebra Block inimigo com habilidades de Break/BlockPush, escapa de CC com WhileRagdolled/WhileDisabled, ativa Recast no momento ideal, força Sprint de 24 WalkSpeed nas perseguições, corrige ShiftLock mobile durante casts e aplica pressão de Ring-Out nas bordas." })
-t3:CreateParagraph({ Title = "Como funciona", Content = "Tudo é automático e integrado. O Bot só luta contra jogadores (NPCs são ignorados) e segue o mesmo alvo até o fim; só troca se ele morrer, ficar inválido, inalcançável ou longe demais. Escolhe o próximo alvo por distância, vida e desnível de altura. Perseguição: caminho/pulo em degraus (Subindo/Descendo), pouso previsto quando o alvo está no ar, sem dash fora do mesmo nível e sem cair no vazio. Poderes: só com o alvo no mesmo nível (ΔY dentro da hitbox do poder, agora e no fim do startup), sem ragdoll/imune/Counter e sem block à frente (exceto quebra-block); ao lançar, trava a mira, solta o M1 e não anda de lado nem dá dash até o cast terminar. Ordem ligada = slots 1 → 2 → 3; desligada = melhor poder pela situação. Cura e reativa saem quando a situação pede. Na aba Alvos, Focar primeiro dá prioridade a jogadores específicos." })
+	local function addTog(txt, key, cb)
+		ord += 1
+		local row = Instance.new("TextButton", sc)
+		row.LayoutOrder, row.Size, row.AutoButtonColor = ord, UDim2.new(1, -6, 0, 32), false
+		row.Font, row.TextSize, row.TextXAlignment = Enum.Font.GothamSemibold, 12, Enum.TextXAlignment.Left
+		row.TextColor3 = Color3.fromRGB(235, 240, 248)
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+		local function paint()
+			row.BackgroundColor3 = S[key] and Color3.fromRGB(32, 110, 64) or Color3.fromRGB(35, 39, 48)
+			row.Text = ("  %s  [%s]"):format(txt, S[key] and "ON" or "OFF")
+		end
+		paint()
+		TG[key] = { Set = function(_, v) S[key] = v and true or false paint() if cb then cb(S[key]) end end }
+		conn(row.Activated, function() TG[key]:Set(not S[key]) end)
+	end
+	local function addSld(txt, key, lo, hi, step, suf, cb)
+		ord += 1
+		local box = Instance.new("Frame", sc)
+		box.LayoutOrder, box.Size, box.BackgroundColor3 = ord, UDim2.new(1, -6, 0, 32), Color3.fromRGB(30, 34, 42)
+		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+		local lb = Instance.new("TextLabel", box)
+		lb.Size, lb.Position, lb.BackgroundTransparency = UDim2.new(1, -76, 1, 0), UDim2.fromOffset(8, 0), 1
+		lb.Font, lb.TextSize, lb.TextXAlignment = Enum.Font.Gotham, 12, Enum.TextXAlignment.Left
+		lb.TextColor3 = Color3.fromRGB(220, 226, 236)
+		local function paint() lb.Text = ("%s: %s%s"):format(txt, tostring(S[key]), suf or "") end
+		paint()
+		local function mkBtn(x, lblTxt, d)
+			local bt = Instance.new("TextButton", box)
+			bt.Size, bt.Position, bt.BackgroundColor3 = UDim2.fromOffset(28, 24), UDim2.new(1, x, 0, 4), Color3.fromRGB(48, 55, 70)
+			bt.Font, bt.TextSize, bt.TextColor3, bt.Text = Enum.Font.GothamBold, 14, Color3.new(1, 1, 1), lblTxt
+			Instance.new("UICorner", bt).CornerRadius = UDim.new(0, 6)
+			conn(bt.Activated, function()
+				local nv = math.clamp(math.floor((S[key] + d) / step + 0.5) * step, lo, hi)
+				S[key] = nv
+				paint()
+				if cb then cb(nv) end
+			end)
+		end
+		mkBtn(-64, "-", -step)
+		mkBtn(-32, "+", step)
+	end
+	local function addBtn(txt, fn)
+		ord += 1
+		local bt = Instance.new("TextButton", sc)
+		bt.LayoutOrder, bt.Size, bt.BackgroundColor3 = ord, UDim2.new(1, -6, 0, 32), Color3.fromRGB(42, 78, 145)
+		bt.Font, bt.TextSize, bt.TextColor3, bt.Text = Enum.Font.GothamSemibold, 12, Color3.new(1, 1, 1), txt
+		Instance.new("UICorner", bt).CornerRadius = UDim.new(0, 8)
+		conn(bt.Activated, fn)
+	end
 
-local t4 = Win:CreateTab("Alvos")
-tog(t4, "Jogadores", "TP")
-tog(t4, "NPCs / bonecos de treino (farm de Hits) — só Auto M1/Kill Aura/Farm em grupo; o Bot ignora NPCs", "TN")
-tog(t4, "Ignorar amigos", "Friends")
-local ddChosen = t4:CreateDropdown({ Name = "Lutar só contra (vazio = todos)", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true,
-	Callback = function(o) S.Chosen = toSet(o) end })
-local ddIgnored = t4:CreateDropdown({ Name = "Nunca lutar contra", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true,
-	Callback = function(o) S.Ignored = toSet(o) end })
-local ddFocus = t4:CreateDropdown({ Name = "Focar primeiro (prioridade)", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true,
-	Callback = function(o) S.Focus = toSet(o) end })
-local function refreshPlayers()
-	local o = plrOptions()
-	pcall(function() ddFocus:Refresh(o) end)
-	pcall(function() ddChosen:Refresh(o) end)
-	pcall(function() ddIgnored:Refresh(o) end)
+	addSec("Bot de Combate")
+	addTog("Bot de combate", "Bot", applyBot)
+	addTog("Esquiva ágil (v7/v8)", "SmartDodge")
+	addTog("Perseguir pouso pós-finisher", "PostRagChase")
+	addTog("M1 oportunista multi-alvo", "MultiPunish")
+	addTog("Quebra-block automático", "BreakBlock")
+	addTog("Recast inteligente", "SmartRecast")
+	addTog("Ring-Out nas bordas", "RingOut")
+	addTog("Poderes em ordem (1 → 2 → 3)", "BCombo", function() seq.s, seq.wait = 1, 0 end)
+	addTog("Flanco agressivo contra Block", "Guard")
+	addTog("Poderes só em alvo acertável", "PwrSafe")
+	addTog("Verificar MouseAim", "AimCheck")
+
+	addSec("Combate Avulso")
+	addTog("Auto M1", "M1")
+	addTog("Só com inimigo no hitbox", "M1Near")
+	addSld("Cooldown M1", "M1Mul", 30, 100, 5, "%", cfg)
+	addTog("Dash sem cooldown (cliente)", "NoDash", cfg)
+	addTog("Kill Aura", "Aura")
+	addSld("Raio Aura", "AuraR", 4, 14, 1, " st")
+	addTog("Auto Block", "Block")
+	addSld("Alcance Block", "DetectR", 8, 60, 2, " st")
+	addTog("Auto Skills (sem Bot)", "Skills")
+
+	addSec("Alvos, ESP e Farm")
+	addTog("Atacar jogadores", "TP")
+	addTog("Atacar NPCs (sem Bot)", "TN")
+	addTog("Ignorar amigos", "Friends")
+	addTog("ESP de estado", "StateESP")
+	addTog("Farm de Hits em grupo", "Group", function(v) if v then K.groupStart() else K.groupStop() end end)
+
+	addSec("Extras")
+	addBtn("Desligar tudo", function()
+		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP" } do
+			if TG[k] then TG[k]:Set(false) end
+		end
+	end)
+	addBtn("Descarregar script", function() if G.AF_STOP then G.AF_STOP() end end)
+
+	conn(b.Activated, function() f.Visible = not f.Visible end)
+	sysNote("AutoFight", "Menu integrado aberto (" .. (why or "Rayfield indisponível") .. ").")
 end
-t4:CreateButton({ Name = "Atualizar lista de jogadores", Callback = refreshPlayers })
-do
-	local q = false
-	local function queue() if q then return end q = true task.delay(0.4, function() q = false refreshPlayers() end) end
-	conn(Players.PlayerAdded, queue)
-	conn(Players.PlayerRemoving, queue)
+
+local function buildUI() -- função própria: o limite de 200 locais do Luau vale por função
+	if not Rayfield then error(rayErr or "Rayfield não carregou") end
+	local Win = Rayfield:CreateWindow({
+		Name = "AutoFight",
+		Icon = 0,
+		LoadingTitle = "AutoFight",
+		LoadingSubtitle = "Rayfield • mobile",
+		ShowText = "AutoFight",
+		Theme = "Default",
+		ToggleUIKeybind = "K",
+		DisableRayfieldPrompts = true,
+		DisableBuildWarnings = true,
+		ConfigurationSaving = { Enabled = false, FolderName = "AutoFight", FileName = "AutoFight" },
+		Discord = { Enabled = false, Invite = "", RememberJoins = false },
+		KeySystem = false,
+	})
+	if type(Win) ~= "table" or type(Win.CreateTab) ~= "function" then error("CreateWindow retornou inválido") end
+	local function tog(tab, name, key, cb)
+		TG[key] = tab:CreateToggle({
+			Name = name,
+			CurrentValue = S[key],
+			Flag = "AF_" .. key,
+			Callback = function(v) S[key] = v if cb then cb(v) end end,
+		})
+	end
+	local function sld(tab, name, key, lo, hi, step, suf, cb)
+		tab:CreateSlider({
+			Name = name,
+			Range = { lo, hi },
+			Increment = step,
+			Suffix = suf or "",
+			CurrentValue = S[key],
+			Flag = "AF_" .. key,
+			Callback = function(v) S[key] = v if cb then cb(v) end end,
+		})
+	end
+
+	local t1 = Win:CreateTab("Combate", 0)
+	t1:CreateSection("Auto M1")
+	tog(t1, "Auto M1", "M1")
+	tog(t1, "Só com inimigo no alcance do hitbox", "M1Near")
+	sld(t1, "Cooldown do M1 (100% = original)", "M1Mul", 30, 100, 5, "%", cfg)
+	t1:CreateParagraph({ Title = "Nota", Content = "100% = velocidade máxima aceita pelo cliente (o jogo chama o M1 todo frame). Abaixo de 100% só altera o cliente; o servidor pode ignorar esses golpes (não verificado)." })
+	t1:CreateSection("Dash")
+	tog(t1, "Dash sem cooldown (cliente)", "NoDash", cfg)
+	t1:CreateSection("Kill Aura")
+	tog(t1, "Kill Aura", "Aura")
+	sld(t1, "Raio", "AuraR", 4, 14, 1, " studs")
+	tog(t1, "Virar para o alvo", "AuraFace")
+	t1:CreateSection("Auto Block")
+	tog(t1, "Auto Block (sempre bloqueia ao detectar)", "Block")
+	sld(t1, "Alcance de detecção", "DetectR", 8, 60, 1, " studs")
+	sld(t1, "Tempo segurando o bloqueio", "BlockHold", 0.3, 1.5, 0.05, " s")
+	sld(t1, "Bloqueio preventivo (0 = desligado)", "Pre", 0, 14, 1, " studs")
+	tog(t1, "Detectar qualquer ação inimiga (genérico)", "Generic")
+
+	local t2 = Win:CreateTab("Habilidades", 0)
+	tog(t2, "Auto Skills (avulso, sem o Bot)", "Skills")
+	t2:CreateButton({ Name = "Ver habilidades equipadas e classificação", Callback = function()
+		local t = {}
+		for s = 1, Hotbar.SLOT_COUNT do
+			local d = Hotbar.GetSlot(s)
+			local id = d and d.Id
+			local cf = type(id) == "string" and AC.Abilities[id]
+			if cf then
+				local p = PLAN[id] or plan(id, cf)
+				t[#t + 1] = ("%d: %s → %s%s%s / mira %s / alc. %s / ΔY máx %s"):format(s, id, p.kind, p.gap and " (gap)" or "", (p.kind == "heal" or p.kind == "reactive") and " (fora da ordem)" or "", p.aim, p.reach > 0 and p.reach or "-", p.vlim)
+			else t[#t + 1] = s .. ": vazio" end
+		end
+		note("Slots", table.concat(t, "\n"))
+	end })
+
+	local t3 = Win:CreateTab("Bot", 0)
+	tog(t3, "Bot de combate", "Bot", applyBot)
+	tog(t3, "Esquiva e contra-ataque ágil (v7: dash em M1/skills + pulo evasivo)", "SmartDodge")
+	tog(t3, "Perseguir pouso pós-finisher com dash (v7)", "PostRagChase")
+	tog(t3, "M1 oportunista em outro alvo enquanto o principal está imune (v7)", "MultiPunish")
+	tog(t3, "Poderes quebra-block contra alvos bloqueando (v8)", "BreakBlock")
+	tog(t3, "Recast inteligente (TimeBomb, ChargeShot, IceBlock, Awakening) (v8)", "SmartRecast")
+	tog(t3, "Pressão de Ring-Out na borda e fuga de borda (v8)", "RingOut")
+	tog(t3, "Poderes em ordem (1 → 2 → 3)", "BCombo", function() seq.s, seq.wait = 1, 0 end)
+	tog(t3, "Flanco agressivo contra Block (corre/dash por trás, não recua)", "Guard")
+	tog(t3, "Poderes só em alvo acertável (sem stun/ragdoll/imune/swing pendente)", "PwrSafe")
+	tog(t3, "Verificar a mira com o MouseAim do jogo antes do poder", "AimCheck")
+	tog(t3, "Poder encaixado no stun (v5, arriscado)", "StunFit")
+	tog(t3, "Poder cronometrado no ragdoll (v5, arriscado)", "RagTime", function(v) if not v then K.RP = nil end end)
+	t3:CreateButton({ Name = "Acerto por poder (servidor)", Callback = function()
+		if K.tl.off then note("Acerto", "BridgeKet/Ability indisponível: sem telemetria.") return end
+		local l = {}
+		for id, s in K.tl.st do
+			local w = {}
+			for k, v in s.why do w[#w + 1] = k .. "=" .. v end
+			l[#l + 1] = ("%s: %d casts, %d acertos, %d erros%s"):format(id, s.c, s.h, s.m, #w > 0 and (" [erros: " .. table.concat(w, ", ") .. "]") or "")
+		end
+		table.sort(l)
+		note("Acerto (rejeitados: " .. K.tl.rej .. ")", #l > 0 and table.concat(l, "\n") or "sem dados ainda")
+	end })
+	t3:CreateButton({ Name = "Diagnóstico v6 (mira e flanco)", Callback = function()
+		note("v6", ("Mira aprovada: %d\nMira reprovada (poder segurado): %d\nDashes de flanco: %d"):format(K.dg.aimOk, K.dg.aimBad, K.dg.flank))
+	end })
+	t3:CreateParagraph({ Title = "Novo na v8 (módulos do jogo)", Content = "Integração completa via BridgeKet (Combat + Ability): detecta em 0ms todas as 120+ habilidades, M1s e dashes inimigos. Nunca bloqueia golpes Quebra-Block/Grab/Freeze (esquiva de lado), quebra Block inimigo com habilidades de Break/BlockPush, escapa de CC com WhileRagdolled/WhileDisabled, ativa Recast no momento ideal, força Sprint de 24 WalkSpeed nas perseguições, corrige ShiftLock mobile durante casts e aplica pressão de Ring-Out nas bordas." })
+	t3:CreateParagraph({ Title = "Como funciona", Content = "Tudo é automático e integrado. O Bot só luta contra jogadores (NPCs são ignorados) e segue o mesmo alvo até o fim; só troca se ele morrer, ficar inválido, inalcançável ou longe demais. Escolhe o próximo alvo por distância, vida e desnível de altura. Perseguição: caminho/pulo em degraus (Subindo/Descendo), pouso previsto quando o alvo está no ar, sem dash fora do mesmo nível e sem cair no vazio. Poderes: só com o alvo no mesmo nível (ΔY dentro da hitbox do poder, agora e no fim do startup), sem ragdoll/imune/Counter e sem block à frente (exceto quebra-block); ao lançar, trava a mira, solta o M1 e não anda de lado nem dá dash até o cast terminar. Ordem ligada = slots 1 → 2 → 3; desligada = melhor poder pela situação. Cura e reativa saem quando a situação pede. Na aba Alvos, Focar primeiro dá prioridade a jogadores específicos." })
+
+	local t4 = Win:CreateTab("Alvos", 0)
+	tog(t4, "Jogadores", "TP")
+	tog(t4, "NPCs / bonecos de treino (farm de Hits) — só Auto M1/Kill Aura/Farm em grupo; o Bot ignora NPCs", "TN")
+	tog(t4, "Ignorar amigos", "Friends")
+	local ddChosen = t4:CreateDropdown({ Name = "Lutar só contra (vazio = todos)", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true, Flag = "AF_Chosen",
+		Callback = function(o) S.Chosen = toSet(o) end })
+	local ddIgnored = t4:CreateDropdown({ Name = "Nunca lutar contra", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true, Flag = "AF_Ignored",
+		Callback = function(o) S.Ignored = toSet(o) end })
+	local ddFocus = t4:CreateDropdown({ Name = "Focar primeiro (prioridade)", Options = plrOptions(), CurrentOption = {}, MultipleOptions = true, Flag = "AF_Focus",
+		Callback = function(o) S.Focus = toSet(o) end })
+	local function refreshPlayers()
+		local o = plrOptions()
+		pcall(function() ddFocus:Refresh(o) end)
+		pcall(function() ddChosen:Refresh(o) end)
+		pcall(function() ddIgnored:Refresh(o) end)
+	end
+	t4:CreateButton({ Name = "Atualizar lista de jogadores", Callback = refreshPlayers })
+	do
+		local q = false
+		local function queue() if q then return end q = true task.delay(0.4, function() q = false refreshPlayers() end) end
+		conn(Players.PlayerAdded, queue)
+		conn(Players.PlayerRemoving, queue)
+	end
+
+	local t6 = Win:CreateTab("ESP e Farm", 0)
+	t6:CreateSection("ESP de estado")
+	tog(t6, "ESP de estado (Ragdoll / Stun / Imune com tempo)", "StateESP")
+	sld(t6, "Alcance do ESP", "EspR", 20, 250, 5, " studs")
+	t6:CreateParagraph({ Title = "Leitura", Content = "O jogo só expõe booleans. O tempo mostrado é a duração do CombatConfig menos o tempo desde que o cliente viu o atributo ligar. \"~\" = estimado; sem \"~\" = ragdoll do meu finisher. \"+0.12s\" = passou do estimado e o atributo ainda não caiu. Ragdoll de origem desconhecida usa 1,1 s (normal) ou 1,5 s (se a velocidade inicial parecer de finisher); poderes têm ragdoll próprio." })
+	t6:CreateSection("Farm de Hits em grupo")
+	tog(t6, "Farm de Hits em grupo (anda e vira para encaixar vários alvos na caixa)", "Group", function(v) if v then K.groupStart() else K.groupStop() end end)
+	sld(t6, "Raio de busca de alvos", "GroupR", 10, 80, 1, " studs")
+	sld(t6, "Mínimo de alvos para socar (usa menos se não houver)", "GroupMin", 1, 6, 1, "")
+	t6:CreateButton({ Name = "Diagnóstico do farm em grupo", Callback = function()
+		local g, hv = K.G, K.hitsVal()
+		local gain = (hv and g.h0) and (hv - g.h0) or nil
+		note("Farm em grupo", ("Golpes: %d\nAlvos previstos na caixa (soma): %d%s\nHits da stat: %s\nA stat vem do servidor: se o ganho ficar bem abaixo do previsto, o servidor (ou o loop de partes do jogo) limita o multi-hit.")
+			:format(g.sw, g.pred, g.sw > 0 and (" (%.2f/golpe)"):format(g.pred / g.sw) or "", gain and tostring(gain) or "leaderstats.Hits indisponível"))
+	end })
+	t6:CreateParagraph({ Title = "Atenção", Content = "O farm em grupo anda de verdade (sem teleporte) e fica desligado enquanto o Bot estiver ligado. Ele usa as regras da aba Alvos (NPCs só se \"NPCs / bonecos\" estiver ligado). Não sei se o servidor valida vários alvos por golpe: o diagnóstico compara o previsto com o ganho real da stat Hits." })
+
+	local t5 = Win:CreateTab("Extras", 0)
+	t5:CreateButton({ Name = "Desligar tudo", Callback = function()
+		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP" } do if TG[k] then TG[k]:Set(false) end end
+	end })
+	t5:CreateButton({ Name = "Descarregar script", Callback = function() if G.AF_STOP then G.AF_STOP() end end })
+
+	local rfVis = true
+	conn(b.Activated, function()
+		rfVis = not rfVis
+		if type(Rayfield.SetVisibility) == "function" then
+			local okV = pcall(function()
+				local cur = type(Rayfield.IsVisible) == "function" and Rayfield:IsVisible()
+				if type(cur) == "boolean" then rfVis = not cur end
+				Rayfield:SetVisibility(rfVis)
+			end)
+			if okV then return end
+		end
+		for _, root in { (gethui and gethui()), game:GetService("CoreGui") } do
+			if root then
+				for _, ch in root:GetChildren() do
+					if ch:IsA("ScreenGui") and ch.Name:find("Rayfield", 1, true) and ch.Name ~= "Rayfield-Old" then
+						ch.Enabled = rfVis
+					end
+				end
+			end
+		end
+	end)
 end
 
-local t6 = Win:CreateTab("ESP e Farm")
-t6:CreateSection("ESP de estado")
-tog(t6, "ESP de estado (Ragdoll / Stun / Imune com tempo)", "StateESP")
-sld(t6, "Alcance do ESP", "EspR", 20, 250, 5, " studs")
-t6:CreateParagraph({ Title = "Leitura", Content = "O jogo só expõe booleans. O tempo mostrado é a duração do CombatConfig menos o tempo desde que o cliente viu o atributo ligar. \"~\" = estimado; sem \"~\" = ragdoll do meu finisher. \"+0.12s\" = passou do estimado e o atributo ainda não caiu. Ragdoll de origem desconhecida usa 1,1 s (normal) ou 1,5 s (se a velocidade inicial parecer de finisher); poderes têm ragdoll próprio." })
-t6:CreateSection("Farm de Hits em grupo")
-tog(t6, "Farm de Hits em grupo (anda e vira para encaixar vários alvos na caixa)", "Group", function(v) if v then K.groupStart() else K.groupStop() end end)
-sld(t6, "Raio de busca de alvos", "GroupR", 10, 80, 1, " studs")
-sld(t6, "Mínimo de alvos para socar (usa menos se não houver)", "GroupMin", 1, 6, 1, "")
-t6:CreateButton({ Name = "Diagnóstico do farm em grupo", Callback = function()
-	local g, hv = K.G, K.hitsVal()
-	local gain = (hv and g.h0) and (hv - g.h0) or nil
-	note("Farm em grupo", ("Golpes: %d\nAlvos previstos na caixa (soma): %d%s\nHits da stat: %s\nA stat vem do servidor: se o ganho ficar bem abaixo do previsto, o servidor (ou o loop de partes do jogo) limita o multi-hit.")
-		:format(g.sw, g.pred, g.sw > 0 and (" (%.2f/golpe)"):format(g.pred / g.sw) or "", gain and tostring(gain) or "leaderstats.Hits indisponível"))
-end })
-t6:CreateParagraph({ Title = "Atenção", Content = "O farm em grupo anda de verdade (sem teleporte) e fica desligado enquanto o Bot estiver ligado. Ele usa as regras da aba Alvos (NPCs só se \"NPCs / bonecos\" estiver ligado). Não sei se o servidor valida vários alvos por golpe: o diagnóstico compara o previsto com o ganho real da stat Hits." })
-
-local t5 = Win:CreateTab("Extras")
-t5:CreateButton({ Name = "Desligar tudo", Callback = function()
-	for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP" } do if TG[k] then TG[k]:Set(false) end end
-end })
-t5:CreateButton({ Name = "Descarregar script", Callback = function() if G.AF_STOP then G.AF_STOP() end end })
-
-b.Activated:Connect(function() pcall(function() Rayfield:SetVisibility(not Rayfield:IsVisible()) end) end)
-end
 local okUI, errUI = pcall(buildUI)
 if not okUI then
-	sysNote("AutoFight UI Erro", tostring(errUI))
-	warn("[AF] Erro em buildUI:", errUI)
+	warn("[AF] Rayfield falhou, ativando menu integrado:", errUI)
+	K.buildFallbackUI(tostring(errUI))
 end
 
 ---------------------------------------------------------------- limpeza
@@ -2328,7 +2552,7 @@ G.AF_STOP = function()
 	for _, f in cleanups do pcall(f) end
 	pcall(function() hl:Destroy() end)
 	pcall(function() gui:Destroy() end)
-	pcall(function() Rayfield:Destroy() end)
+	if Rayfield and type(Rayfield.Destroy) == "function" then pcall(function() Rayfield:Destroy() end) end
 end
 cfg()
 note("AutoFight", "Carregado (v8). Botão AF abre o menu; botão BOT liga/desliga o Bot (arrastável).")
