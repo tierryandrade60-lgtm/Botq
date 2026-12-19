@@ -107,7 +107,7 @@ local S = {
 	SmartDodge = true, PostRagChase = true, MultiPunish = true,
 	BreakBlock = true, SmartRecast = true, RingOut = true,
 	NaturalMove = true, GapParkour = true, GapDash = true,
-	GroundCastOnly = true, QuickBtn = true,
+	GroundCastOnly = true, QuickBtn = true, InstantSkills = false,
 	RivalsAuto = false, RivalsMode = "1v1", RivalsAutoFight = true, RivalsAutoPrep = true, RivalsAutoRequeue = true,
 }
 local K = {}
@@ -121,6 +121,37 @@ local function cfg()
 	if not ok or math.abs(CC.M1.Cooldown - O.m1 * k) > 1e-6 then note("Config protegida", "Não consegui alterar CombatConfig.", 4, "warning") end
 end
 onStop(function() pcall(function() CC.M1.Cooldown, CC.M1.FinisherCooldown, CC.Dash.Front.Cooldown, CC.Dash.Side.Cooldown = O.m1, O.m1f, O.df, O.ds end) end)
+
+-- Skills instantâneas (somente cliente). O Startup ORIGINAL de cada habilidade fica em K.st0 e é o único valor que a
+-- lógica do bot lê (janela de cast, detecção de cast inimigo, stunFit). AC.Abilities[id].Startup é zerado só enquanto
+-- o toggle estiver ligado e restaurado ao desligar/descarregar. O servidor tem a sua própria cópia do config.
+K.st0, K.INSTANT_ST, K.instantOn = {}, 0, false
+for id, cf in AC.Abilities do
+	if type(cf) == "table" and type(cf.Startup) == "number" then K.st0[id] = cf.Startup end
+end
+function K.stOf(id, cf)
+	local v = K.st0[id]
+	if v ~= nil then return v end
+	return type(cf) == "table" and type(cf.Startup) == "number" and cf.Startup or 0.3
+end
+function K.instantApply(on)
+	on = on == true
+	if on == K.instantOn then return end
+	K.instantOn = on
+	local done, failed = 0, 0
+	for id, orig in K.st0 do
+		local cf, want = AC.Abilities[id], on and K.INSTANT_ST or orig
+		if type(cf) == "table" and pcall(function() cf.Startup = want end) and cf.Startup == want then
+			done += 1
+		else
+			failed += 1
+		end
+	end
+	if on and failed > 0 then
+		note("Config protegida", ("Startup zerado em %d habilidades; %d não puderam ser alteradas."):format(done, failed), 5, "warning")
+	end
+end
+onStop(function() K.instantApply(false) end)
 
 ---------------------------------------------------------------- utilidades
 local function flat(v) return Vector3.new(v.X, 0, v.Z) end
@@ -625,7 +656,7 @@ local function plan(id, c)
 	if K.BUFF[id] and not K.REACTIVE[id] then kind = "buff" elseif K.HEAL[id] then kind = "heal" end
 	local gap = K.GAP[id] ~= nil
 	if gap then reach = reach or 36 end
-	local st = nOr(c.Startup, 0.3)
+	local st = K.stOf(id, c)
 	local p = {
 		id = id, kind = kind, aim = aim, reach = reach or 0, speed = c.Speed or c.WaveSpeed, gap = gap,
 		dmg = dmg,
@@ -1127,7 +1158,7 @@ K.doDash = doDash
 
 ---------------------------------------------------------------- poderes & combo inteligente
 local function prep(r, T, p, cf, now)
-	local st = cf.Startup or 0.3
+	local st = K.stOf(p.id, cf)
 	local pingAdv = p.speed and K.ping() * 0.45 or 0
 	local extraDel = (not p.speed and p.del > 0) and math.min(p.del * 0.65, 0.7) or 0
 	local lead = S.Predict and math.min(st + pingAdv + extraDel + (p.speed and T.d / p.speed or 0), 1.05) or 0
@@ -1254,8 +1285,8 @@ local function useId(id, cf, p, r, T, now)
 		lastCast = id
 		K.lastCastDist = T and T.d or 16
 		K.lastCastAt = now
-		if p.kind == "attack" then K.tlCast(id, T, now, (cf.Startup or 0.3) + ((p.speed and T) and T.d / p.speed or 0) + p.del) end
-		castUntil = now + math.min((cf.Startup or 0.3) + 0.08 + math.min(nOr(p.sustain, 0), 1.0), 1.25)
+		if p.kind == "attack" then K.tlCast(id, T, now, K.stOf(id, cf) + ((p.speed and T) and T.d / p.speed or 0) + p.del) end
+		castUntil = now + math.min(K.stOf(id, cf) + 0.08 + math.min(nOr(p.sustain, 0), 1.0), 1.25)
 		return true
 	end
 	pend[id] = now + 0.16
@@ -1394,7 +1425,7 @@ local function botCast(c, h, r, T, x, now)
 				if useId(e.id, e.cf, p, r, T, now) then return true end
 			elseif p.kind == "attack" and not p.gap and (not x.blocked or (S.BreakBlock and p.breaksBlock))
 				and ((p.dmg ~= nil and p.dmg >= T.h.Health) or x.killMode or (x.blocked and S.BreakBlock and p.breaksBlock)) and eligible(p, x) then
-				local st = e.cf.Startup or 0.3
+				local st = K.stOf(e.id, e.cf)
 				if not ps or (p.dmg or 0) >= T.h.Health or st < ps then pk, ps = e, st end
 			end
 		end
@@ -1581,7 +1612,7 @@ function K.stunFit(r, T, x, now)
 		if id and p.kind == "attack" and not p.gap and (p.dmg or 0) >= K.M1_DMG and Ability.Remaining(id) <= 0 and (pend[id] or 0) <= now
 			and eligible(p, x) then
 			local ft = p.speed and math.max(T.d - 1, 0) / p.speed or 0
-			local delay = (cf.Startup or 0.3) + ft + p.del
+			local delay = K.stOf(id, cf) + ft + p.del
 			if now + delay + adv + 0.02 <= tEnd and (not bd or p.dmg > bd) then best, bd = { id = id, cf = cf, p = p }, p.dmg end
 		end
 	end
@@ -1610,7 +1641,7 @@ function K.rpStep(c, r, T, x, now)
 				local sd = math.clamp(p.reach * 0.45, K.BB_R + 1.5, 9)
 				if sd <= p.reach * S.Margin / 100 then
 					local ft = p.speed and sd / p.speed or 0
-					local pk = { id = id, cf = cf, p = p, sd = sd, delay = (cf.Startup or 0.3) + ft + p.del }
+					local pk = { id = id, cf = cf, p = p, sd = sd, delay = K.stOf(id, cf) + ft + p.del }
 					local f = K.rpFire(s, s.exact, pk) or (s.ragStart + s.dur + K.GETUP - pk.delay)
 					if Ability.Remaining(id) <= math.max(f - now, 0) + 0.02 and (pend[id] or 0) <= f
 						and (not best or (p.dmg or 0) > (best.p.dmg or 0)) then best = pk end
@@ -1779,7 +1810,7 @@ function K.bindBridge()
 		addC(pcall(b.On, b, "Cast", function(d)
 			if type(d) == "table" and typeof(d.Character) == "Instance" and d.Character ~= LP.Character and type(d.Id) == "string" then
 				local cf = AC.Abilities[d.Id]
-				local st = nOr(cf and cf.Startup, 0.3)
+				local st = K.stOf(d.Id, cf)
 				local unb = cf ~= nil and (cf.Break ~= nil or nOr(cf.BlockPush, 0) >= 45 or cf.GrabDamage ~= nil or cf.Freeze ~= nil or cf.Hold ~= nil or cf.Ice ~= nil or cf.Fear ~= nil or cf.Silence ~= nil)
 				local rad = math.max(nOr(cf and cf.Radius, 0), nOr(cf and cf.BlastRadius, 0), nOr(cf and cf.BurstRadius, 0), nOr(cf and cf.Width, 0) * 0.5, 6)
 				local rng = math.max(nOr(cf and cf.Range, 0), nOr(cf and cf.Distance, 0), nOr(cf and cf.Reach, 0) + nOr(cf and cf.Lunge, 0), nOr(cf and cf.Ahead, 0) + rad, rad, 18)
@@ -2979,6 +3010,7 @@ local function buildUI()
 	sld(BotTab, "Distância de trocação", "target", "Stand", 2, 6.5, 0.25, " st")
 
 	BotTab:CreateSection({ Text = "Maestria de Habilidades", Icon = "crosshair" })
+	tog(BotTab, "Skills instantâneas (Startup 0, cliente)", "bolt", "InstantSkills", K.instantApply)
 	tog(BotTab, "Trava de chão (não usar skill no ar)", "shield", "GroundCastOnly")
 	tog(BotTab, "Encaixar skills no Stun (M1 #1-#3)", "bolt", "StunFit")
 	tog(BotTab, "Quebra-Block automático", "flame", "BreakBlock")
@@ -3170,7 +3202,7 @@ local function buildUI()
 	SettingsTab:CreateSection({ Text = "Ações Rápidas", Icon = "power" })
 	SettingsTab:CreateLabel({ Text = "Atalhos PC: B = Bot ON/OFF  •  RightShift = Minimizar", Icon = "info" })
 	SettingsTab:CreateButton({ Name = "Desligar tudo", Icon = "stop", Callback = function()
-		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP", "RivalsAuto" } do
+		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP", "RivalsAuto", "InstantSkills" } do
 			if TG[k] then TG[k]:Set(false) end
 		end
 		note("AutoFight", "Todas as funções foram desligadas.", 3, "warning")
@@ -3200,4 +3232,5 @@ G.AF_STOP = function()
 	if Win and type(Win.Destroy) == "function" then pcall(function() Win:Destroy() end) end
 end
 cfg()
+K.instantApply(S.InstantSkills)
 note("AutoFight v11 Pro", "Bot focado em Kill, M1 e Skills carregado!", 5, "success")
