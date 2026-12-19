@@ -319,36 +319,57 @@ function K.rivalsClearTeam()
 	K.RV.mateId, K.RV.mateModel = nil, nil
 	table.clear(K.RV.teamIds)
 	table.clear(K.RV.teamModels)
+	K.RV.rosterIgnored = nil
 end
 -- Team Check 2v2 OBRIGATÓRIO (sem toggle — sempre ativo)
-function K.isTeammate(m, p)
-	if not m then return false end
-	if m:FindFirstChild("RivalsMate") ~= nil then return true end
-	local rv = K.RV
-	if rv.mateModel and m == rv.mateModel then return true end
-	if rv.teamModels[m] then return true end
-	if not p then p = Players:GetPlayerFromCharacter(m) end
-	if p then
-		if p == LP then return true end
-		if rv.mateId and p.UserId == rv.mateId then return true end
-		if rv.teamIds[p.UserId] then return true end
-		if LP.Team ~= nil and p.Team == LP.Team and (not LP.Neutral or K.isInDuelMatch()) then return true end
-		local myDt, pDt = LP:GetAttribute("DuelTeam"), p:GetAttribute("DuelTeam")
-		if myDt ~= nil and pDt == myDt then return true end
+K.tdAt, K.tdVal = 0, false
+-- A regra de Team do Roblox só vale numa partida se os participantes realmente estiverem em times diferentes;
+-- se todos dividem o mesmo Team, ela marcaria os inimigos como aliados e o bot ficaria sem alvos.
+function K.teamsDiffer()
+	local now = os.clock()
+	if now - K.tdAt < 1 then return K.tdVal end
+	K.tdAt, K.tdVal = now, false
+	for _, q in Players:GetPlayers() do
+		local d = q:GetAttribute("Duel")
+		if q ~= LP and d ~= nil and d ~= false and q.Team ~= LP.Team then K.tdVal = true break end
 	end
+	return K.tdVal
+end
+-- Motivo pelo qual m é do meu time (nil = não é aliado). Ordem: dados explícitos do jogo, depois DuelTeam, depois heurísticas.
+function K.teamReason(m, p)
+	if not m then return nil end
+	if m:FindFirstChild("RivalsMate") ~= nil then return "RivalsMate" end
+	local rv = K.RV
+	if rv.mateModel and m == rv.mateModel then return "MateModel" end
+	if rv.teamModels[m] then return "TeamModels" end
+	if not p then p = Players:GetPlayerFromCharacter(m) end
+	if p == LP then return "self" end
+	if p then
+		if rv.mateId and p.UserId == rv.mateId then return "MateId" end
+		if rv.teamIds[p.UserId] then return "TeamIds" end
+	end
+	-- DuelTeam, quando existe nos dois lados, é autoritativo: igual = aliado, diferente = inimigo.
 	local myCh = LP.Character
-	local myCDt, mDt = myCh and myCh:GetAttribute("DuelTeam"), m:GetAttribute("DuelTeam")
-	if myCDt ~= nil and mDt == myCDt then return true end
+	local myDt = LP:GetAttribute("DuelTeam")
+	if myDt == nil and myCh then myDt = myCh:GetAttribute("DuelTeam") end
+	local theirDt = p and p:GetAttribute("DuelTeam")
+	if theirDt == nil then theirDt = m:GetAttribute("DuelTeam") end
+	if myDt ~= nil and theirDt ~= nil then return myDt == theirDt and "DuelTeam" or nil end
+	local inDuel = K.isInDuelMatch()
+	if p and LP.Team ~= nil and p.Team == LP.Team and ((inDuel and K.teamsDiffer()) or (not inDuel and not LP.Neutral)) then return "Team" end
 	for _, ch in m:GetChildren() do
 		if ch:IsA("Highlight") then
 			local nl = string.lower(ch.Name)
 			if nl:find("mate", 1, true) or nl:find("team", 1, true) or nl:find("ally", 1, true)
 				or (ch.OutlineColor.G > 0.6 and ch.OutlineColor.R < 0.55 and ch.OutlineColor.B < 0.55) then
-				return true
+				return "Highlight " .. ch.Name
 			end
 		end
 	end
-	return false
+	return nil
+end
+function K.isTeammate(m, p)
+	return K.teamReason(m, p) ~= nil
 end
 function K.rivalsUiBusy()
 	local pg = LP:FindFirstChild("PlayerGui")
@@ -356,7 +377,7 @@ function K.rivalsUiBusy()
 	if not dg then return false end
 	for _, n in { "Vote", "Ban", "Pick", "Result" } do
 		local f = dg:FindFirstChild(n)
-		if f and f:IsA("GuiObject") and f.Visible then return true end
+		if f and f:IsA("GuiObject") and f.Visible then return true, n end
 	end
 	return false
 end
@@ -617,6 +638,16 @@ K.HEAL = { Heal = 1, Regeneration = 1, Rest = 1, IceBlock = 1, HotSpring = 1 }
 K.AERIAL = { Jet = 1, Updraft = 1, AirDash = 1, Pounce = 1, Skyfall = 1, Blink = 1, FlashStep = 1, HeavyLanding = 1,
 	DodgeRoll = 1, Phase = 1, Cleanse = 1, Defibrillator = 1 }
 K.REACTIVE = { Counter = 1, UltraInstinct = 1, Reflect = 1, DodgeRoll = 1, Phase = 1, Barrier = 1, Cleanse = 1 }
+-- Estilos do bot. Matador = comportamento original (chance x0.6, sem postura de guarda). Equilibrado e Defensivo
+-- bloqueiam mais e, com todas as skills em cooldown, seguram o Block em ciclos (stanceOn/Off, em segundos).
+-- Todos os valores de chance/duração abaixo são de ajuste (não medidos no jogo).
+K.STYLE = {
+	Matador = { scale = 0.6 },
+	Equilibrado = { scale = 1.3, stanceOn = 0.45, stanceOff = 0.8 },
+	Defensivo = { scale = 2.4, stanceOn = 0.9, stanceOff = 0.3, hold = 0.45 },
+}
+-- Contra alvo com Block na frente, skill sem quebra-block espera o flanco; após tantos segundos presa, libera (alcance >= 14).
+K.BLOCK_PATIENCE = 4
 
 local PLAN = {}
 local function vLimit(c, gap)
@@ -1256,7 +1287,7 @@ local function eligible(p, x)
 		return x.kind == "unblockable" or x.kind == "skill" or (x.kind == "m1" and x.hp <= 50)
 	end
 	if not T or not T.hit then return false end
-	if x.blocked and not (S.BreakBlock and p.breaksBlock) and not (f and (p.reach or 0) >= 14) then return false end
+	if x.blocked and not (S.BreakBlock and p.breaksBlock) and not (f and (p.reach or 0) >= 14 and (x.blockedFor or 0) >= K.BLOCK_PATIENCE) then return false end
 	if not casterGroundedFor(p, x.c, x.h, x.r, T, x.now) then return false end
 	if not vertOK(p, T, x.r) then return false end
 	if S.PwrSafe and not K.powerSafe(T, x.now, x.stunOk or x.killMode, p) then return false end
@@ -1944,6 +1975,22 @@ function K.bindBridge()
 					if d[k] ~= nil then addMateRef(d[k]) end
 				end
 			end
+			-- No 2v2 existe exatamente 1 aliado: dado explícito vence listas; lista com 2+ entradas é elenco, não aliado.
+			local rv = K.RV
+			if rv.mateId or rv.mateModel then
+				table.clear(rv.teamIds)
+				table.clear(rv.teamModels)
+				if rv.mateId then rv.teamIds[rv.mateId] = true end
+				if rv.mateModel then rv.teamModels[rv.mateModel] = true end
+			else
+				local n = 0
+				for _ in rv.teamIds do n += 1 end
+				for _ in rv.teamModels do n += 1 end
+				if n > 1 then
+					K.rivalsClearTeam()
+					rv.rosterIgnored = n
+				end
+			end
 		end))
 		addDC(pcall(dv.On, dv, "Fight", function()
 			K.RV.phase, K.RV.phaseAt = "Fight", os.clock()
@@ -2075,6 +2122,43 @@ function K.rivalsUpdateStatus(now)
 		pcall(function()
 			if type(rv.statusLbl.Set) == "function" then rv.statusLbl:Set(txt) end
 		end)
+	end
+end
+
+-- Diagnóstico de alvos/time: por que o bot está (ou não) enxergando inimigos. Imprime no console (F9) e notifica.
+function K.rivalsDiag()
+	local rv = K.RV
+	local _, busy = K.rivalsUiBusy()
+	local lines = { ("fase=%s pronto=%s uiOcupada=%s Duel=%s DuelTeam(eu)=%s Team(eu)=%s aliado=%s elencoIgnorado=%s alvo=%s alvosNaLista=%d"):format(
+		rv.phase, tostring(K.rivalsCombatReady(LP.Character)), tostring(busy), tostring(LP:GetAttribute("Duel")),
+		tostring(LP:GetAttribute("DuelTeam")), tostring(LP.Team), tostring(rv.mateId or rv.mateModel), tostring(rv.rosterIgnored),
+		Tg and Tg.m.Name or "-", #list) }
+	local inList = {}
+	for _, e in list do inList[e.m] = true end
+	local rows, _, myRoot = {}, me()
+	for _, q in Players:GetPlayers() do
+		if q ~= LP then
+			local ch = q.Character
+			local hr = ch and ch:FindFirstChild("HumanoidRootPart")
+			rows[#rows + 1] = { d = (hr and myRoot) and (hr.Position - myRoot.Position).Magnitude or math.huge, txt = ("%s | Team=%s | DuelTeam p=%s c=%s | Duel=%s | aliado=%s | naLista=%s"):format(
+				lbl(q), tostring(q.Team), tostring(q:GetAttribute("DuelTeam")), tostring(ch and ch:GetAttribute("DuelTeam")),
+				tostring(q:GetAttribute("Duel")), tostring(ch and K.teamReason(ch, q) or "não"), tostring(ch ~= nil and inList[ch] == true)) }
+		end
+	end
+	table.sort(rows, function(a, b) return a.d < b.d end)
+	for i = 1, math.min(#rows, 8) do lines[#lines + 1] = rows[i].txt end
+	local txt = table.concat(lines, "\n")
+	print("[AF-Diag]\n" .. txt)
+	note("Diagnóstico Rivals", txt, 12, "info")
+end
+-- Se o bot está pronto para lutar mas fica 4s sem alvo, imprime o diagnóstico sozinho (no máximo 1x a cada 20s).
+K.nt = { since = 0, noteAt = -1e9 }
+function K.rivalsWatch(c, now)
+	if not (c and K.botActive() and K.isInDuelMatch() and K.rivalsCombatReady(c)) or Tg then K.nt.since = 0 return end
+	if K.nt.since == 0 then K.nt.since = now return end
+	if now - K.nt.since >= 4 and now - K.nt.noteAt >= 20 then
+		K.nt.noteAt = now
+		K.rivalsDiag()
 	end
 end
 
@@ -2309,6 +2393,22 @@ local function tick(c, h, r, now)
 	local killMode = bot and S.FinishKill and Tg ~= nil and (ehp <= 0.38 or (Tg.hit and heldDown(Tg.m)))
 	local inCombo = bot and Tg ~= nil and chain.m == Tg.m and chain.n >= 1 and now - chain.last <= 0.72
 	local style = S.BotStyle or "Matador"
+	local sp = K.STYLE[style] or K.STYLE.Matador
+	if bot and Tg and B.frontBlocked then K.fbSince = K.fbSince or now else K.fbSince = nil end
+
+	-- Postura de guarda (Equilibrado/Defensivo): com todas as skills em cooldown e o alvo perto, segura o Block em ciclos.
+	local stance = false
+	if sp.stanceOn and bot and S.BotDefense and not S.Block and Tg and not killMode and kind ~= "unblockable"
+		and now >= castUntil and not swNow and not Shared.Incapacitated(c) and Tg.d <= S.DetectR and not heldDown(Tg.m)
+		and (not inCombo or style == "Defensivo") and (allOnCd() or not S.BotSkills) then
+		stance = (now % (sp.stanceOn + sp.stanceOff)) < sp.stanceOn
+	end
+	if stance then
+		blockUntil = math.max(blockUntil, now + S.BlockHold)
+		K.blockMinUntil = now + 0.14
+		wantPunch = false
+		setFace(Tg.m, S.BlockHold)
+	end
 
 	local x
 	if bot then
@@ -2319,7 +2419,8 @@ local function tick(c, h, r, now)
 		x = { c = c, h = h, T = T, r = r, now = now, kind = kind, hp = hpP * 100,
 			chasing = B.mode == "Perseguindo" or B.mode == "Subindo" or B.mode == "Descendo",
 			spent = spent, blocked = B.frontBlocked, force = false, d = T and T.d or math.huge,
-			los = T ~= nil and los(c, T), debuffed = debuffed, killMode = killMode }
+			los = T ~= nil and los(c, T), debuffed = debuffed, killMode = killMode,
+			blockedFor = K.fbSince and now - K.fbSince or 0 }
 		if S.PostRagChase and T and T.m:GetAttribute("Ragdolled") == true then
 			if K.landFor ~= T.m or now - K.landAt >= 0.08 then
 				K.landFor, K.landAt = T.m, now
@@ -2333,7 +2434,7 @@ local function tick(c, h, r, now)
 
 	-- Destrava Block rápido para nunca atrasar Kill ou Skills
 	if bot and not S.Block and blocking then
-		if killMode or kind == "unblockable" or (not kind and now >= K.blockMinUntil) or (style == "Matador" and kind == "m1" and hpP > 0.30) then
+		if killMode or kind == "unblockable" or (not kind and not stance and now >= K.blockMinUntil) or (style == "Matador" and kind == "m1" and hpP > 0.30) then
 			blockUntil = 0
 			setBlock(false)
 		end
@@ -2414,13 +2515,22 @@ local function tick(c, h, r, now)
 	if not casted and not dashDec then
 		local dashCooldownOk = (now - (K.lastBotDashAt or 0)) >= 1.15
 		if kind and th and doBlk and kind ~= "unblockable" then
-			local skipAtkDef = bot and (wantPunch or inCombo or killMode or (Tg and Tg.m:GetAttribute("Stunned") == true and Tg.d <= K.M1_R + 1))
+			local tgStunNear = Tg ~= nil and Tg.m:GetAttribute("Stunned") == true and Tg.d <= K.M1_R + 1
+			local skipAtkDef
+			if style == "Defensivo" then
+				skipAtkDef = bot and (killMode or tgStunNear)
+			elseif style == "Equilibrado" then
+				skipAtkDef = bot and (killMode or tgStunNear or inCombo or (wantPunch and hpP > 0.5))
+			else
+				skipAtkDef = bot and (wantPunch or inCombo or killMode or tgStunNear)
+			end
 			if S.Block or not bot then
 				blockUntil = now + S.BlockHold
 				setFace(th.m, S.BlockHold)
 			elseif bot and S.BotDefense and not skipAtkDef and now >= castUntil then
 				local blockLocked = now < K.blockLockUntil
-				if kind == "skill" and S.SmartDodge and canDash and dashCooldownOk and dashReady("side", now) and th.d <= S.DetectR + 2 then
+				if kind == "skill" and S.SmartDodge and canDash and dashCooldownOk and dashReady("side", now) and th.d <= S.DetectR + 2
+					and (style ~= "Defensivo" or hpP <= 0.30) then
 					local away = safeUnit(flat(pos - th.r.Position))
 					local dirBase = (thInf and thInf.dir and flat(thInf.dir).Magnitude > 0.1) and flat(thInf.dir).Unit or -away
 					if away ~= Vector3.zero then
@@ -2436,14 +2546,14 @@ local function tick(c, h, r, now)
 				local wantBlockType = (kind == "skill") or (style ~= "Matador") or (hpP <= 0.30)
 				if not dashDec and wantBlockType and now >= blkRollAt and not blockLocked and (not swNow or kind == "skill") then
 					blkRollAt = now + 0.18
-					local scale = (style == "Matador" and 0.6) or (style == "Defensivo" and 1.35) or 1.0
-					local chance = math.min((allOnCd() and S.BlockAllCd or S.BlockReady) * scale, 90)
+					local chance = math.min((allOnCd() and S.BlockAllCd or S.BlockReady) * sp.scale, 90)
 					if math.random() * 100 <= chance then
-						blockUntil = now + S.BlockHold
+						local hold = math.max(S.BlockHold, sp.hold or 0)
+						blockUntil = now + hold
 						K.blockMinUntil = now + 0.14
 						blkRollAt = now + 0.28
 						wantPunch = false
-						setFace(th.m, S.BlockHold)
+						setFace(th.m, hold)
 					end
 				end
 			end
@@ -2776,6 +2886,7 @@ conn(RS.Heartbeat, function(dt)
 	local c, h, r = me()
 	K.rivalsStep(c, now)
 	K.rivalsUpdateStatus(now)
+	K.rivalsWatch(c, now)
 	local botNow = K.botActive()
 	if K.RV.wasBot and not botNow then botReset() end
 	K.RV.wasBot = botNow
@@ -3111,6 +3222,7 @@ local function buildUI()
 	RivalsTab:CreateButton({ Name = "Ver status atual do Rivals", Icon = "info", Callback = function()
 		note("Rivals Status", K.rivalsStatusText(), 5, "info")
 	end })
+	RivalsTab:CreateButton({ Name = "Diagnóstico de Time / Alvos (2v2)", Icon = "info", Callback = function() K.rivalsDiag() end })
 	RivalsTab:CreateButton({ Name = "Voltar ao Lobby principal", Icon = "refresh", Callback = function()
 		if K.RV.net then task.spawn(K.rivalsInvoke, "Leave") end
 	end })
