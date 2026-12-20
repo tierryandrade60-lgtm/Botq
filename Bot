@@ -1,4 +1,11 @@
---[[ AutoFight v13.2 Pro • AetherUI • Bot Focado em Kill, M1 & Skills
+--[[ AutoFight v13.3 Pro • AetherUI • Bot Focado em Kill, M1 & Skills
+Novidades da v13.3:
+ • Block do alvo: skill/M1 sem quebra-block só sai com o bot ATRÁS do alvo (sem liberar pela "paciência" de 4 s); alvo que bloqueou nos últimos 2.5 s conta como "guardando".
+ • TimeStop: só conjura com o alvo dentro do Radius real (menos folga e deriva), nunca em alvo imune/congelado/já combado; durante o congelamento só ataca quem foi congelado
+   e só com skill que cabe na janela restante (janelas vêm do Effect real do jogo).
+ • Juggernaut: só abre com alvo no alcance de WalkSpeed x Duration; sem M1/skills/Block logo após ativar, até o hit do Juggernaut sair (libera combo).
+ • Defesa: zona de fuga do TimeStop inimigo (Radius real), esquiva lateral de Juggernaut inimigo vindo em cima, zona de Beam/Laser (cápsula seguindo a mira).
+ • Gojo: Red próprio não é mais confundido com o inimigo (antes qualquer cast meu em 1.5 s anulava a proteção); explosão (Boom/Crush) vira zona; alvo com FreezeShield/IMMUNE não é atacado.
 Novidades da v13.2:
  • Anti-Gojo em UM toggle; alvo Gojo protegido (Void em andamento) deixa de ser atacado; fuga de zonas com paredes/bordas; recuo com
    escolha de direção (chão, parede, borda, zonas) e histerese; path com atalho entre waypoints e reação mais rápida no duelo.
@@ -134,6 +141,7 @@ local S = {
 	RivalsGoTo = true, RivalsNpc = true, RivalsFillTo = 3,
 	EdgeGuard = true, RivalsBlock = true,
 	GojoGuard = true, GojoVoid = true, GojoBlue = true, GojoRed = true, GojoMargin = 4,
+	GuardTS = true, GuardBeam = true, BackAttack = true,
 	Hitbox = false, HbSize = 10, HbTrans = 0.6, HbRange = 70, HbSpoof = false,
 }
 local botReset -- declarado aqui: o Heartbeat (mais abaixo) o chama antes da definição real
@@ -259,6 +267,14 @@ function K.leadOff(m, hr, lead)
 end
 local HA = CC.Block and CC.Block.HalfAngle
 K.BLOCK_COS = type(HA) == "number" and math.cos(math.rad(HA)) or 0.087
+-- v13.3: "atrás" = produto escalar (olhar do alvo · direção até mim) <= REAR_COS. Folga de 0.3 sobre o cone do Block e nunca na frente (<= 0). Ajuste, não medido.
+K.REAR_COS = math.min(K.BLOCK_COS - 0.3, 0)
+K.GUARD_MEM = 2.5 -- s em que um alvo que acabou de bloquear continua contando como "guardando" (ajuste, não medido)
+K.guardSeen = setmetatable({}, { __mode = "k" })
+function K.guardAware(m, now)
+	local t = K.guardSeen[m]
+	return t ~= nil and now - t <= K.GUARD_MEM
+end
 local M1C = CC.M1
 K.M1_REACH = M1C.HitboxOffset + M1C.HitboxSize.Z / 2
 K.M1_R = K.M1_REACH + 1
@@ -587,7 +603,7 @@ end
 K.HELD = { "Ragdolled", "Frozen", "Iced", "Encased", "Stunned" }
 local function heldDown(m)
 	for _, a in K.HELD do if m:GetAttribute(a) == true then return true end end
-	return false
+	return K.tsFrozen(m, os.clock())
 end
 function K.hpPct(e)
 	return (e.h.Health / math.max(e.h.MaxHealth, 1)) * 100
@@ -601,6 +617,7 @@ local function scoreOf(e, r, now)
 		if dy > 30 then s += 25 end
 		if not e.hit then s += 15 end
 		if isFocus(e) then s -= 50000 end
+		if K.tsBias(e.m, now) then s -= 9000 end
 		if (ignoreUntil[e.m] or 0) > now then s += 100000 end
 		return s
 	end
@@ -613,6 +630,7 @@ local function scoreOf(e, r, now)
 	if not e.hit then s += 55 end
 	if e.hit and heldDown(e.m) then s -= 32 end
 	if isFocus(e) then s -= 500 end
+	if K.tsBias(e.m, now) then s -= 600 end
 	if (ignoreUntil[e.m] or 0) > now then s += 1000 end
 	return s
 end
@@ -1288,6 +1306,224 @@ K.EG = { trig = 0, air = 0, falls = 0, falling = false, safeAt = 0, dir = nil, d
 K.GJ = { gojos = setmetatable({}, { __mode = "k" }), zones = {}, hooked = {}, seen = 0, casts = 0, noData = 0, dashes = 0, escapeUntil = 0, last = "-" }
 K.lastSafe = nil
 
+-- v13.3: TimeStop / Juggernaut / Beam. Fontes: módulos decompilados Moves.TimeStop e Moves.Juggernaut.
+--  TimeStop.Effect: Kind "Stop" {Position, Radius, Freeze, Character, Targets, Blocked}, "Stack" {Target}, "Resume" {Character, Targets, Launched}.
+--  "Blocked" = quem recebeu o escudo "IMMUNE" (Highlight "FreezeShield" no modelo, some em ~1.5 s). Config usado: Startup, Radius, Freeze.
+--  Juggernaut.Effect: Kind "On" {Character, Duration}, "Off" {Character}, "Break" {Position}. Config usado: Startup, WalkSpeed, Duration.
+-- NÃO medido: o que o servidor concede de imunidade ao Juggernaut; se Juggernaut protege de TimeStop (TS_ASSUME_JG_IMMUNE é ASSUNÇÃO);
+-- Ids reais de Beam/Laser (K.beamKind casa por nome "beam"/"laser"; K.BEAM_EXTRA aceita Ids extras). Valores de K.SPEC são de ajuste.
+K.TS = { act = {}, frozenAt = setmetatable({}, { __mode = "k" }), seen = 0, noData = 0, last = "-" }
+K.JG = { act = setmetatable({}, { __mode = "k" }), seen = 0, last = "-" }
+K.SPT = { hitAt = {} }
+K.SPEC = { TS_EDGE = 3, TS_REFREEZE = 4, TS_MIN_HP = 0.18, JG_HOLD_MAX = 1.2, JG_MIN_D = 11, TS_ASSUME_JG_IMMUNE = true }
+K.BEAM_EXTRA = {}
+
+function K.isTS(id) return type(id) == "string" and id:lower():find("timestop", 1, true) ~= nil end
+function K.tsMine(now)
+	local c = LP.Character
+	local a = c and K.TS.act[c]
+	if a and now < a.untilT then return a end
+	return nil
+end
+function K.tsFrozen(m, now)
+	for k, a in K.TS.act do
+		if now >= a.untilT then K.TS.act[k] = nil
+		elseif a.targets[m] then return true end
+	end
+	return false
+end
+function K.tsShielded(m, now)
+	if m:FindFirstChild("FreezeShield") then return true end
+	for _, a in K.TS.act do
+		if a.blocked[m] and now < a.untilT then return true end
+	end
+	return false
+end
+function K.tsBias(m, now)
+	local a = K.tsMine(now)
+	return a ~= nil and a.targets[m] == true
+end
+function K.jgActive(m, now)
+	local j = m and K.JG.act[m]
+	return j ~= nil and now < j.untilT
+end
+-- Segurar M1/skills/Block logo após MEU Juggernaut ativar, até o hit dele sair (ou JG_HOLD_MAX): M1/skill nessa janela atrapalha a investida.
+function K.spHold(now)
+	local c = LP.Character
+	local j = c and K.JG.act[c]
+	if not j or now >= j.untilT then return false end
+	local hit = K.SPT.hitAt.Juggernaut
+	if hit and hit >= j.startT - 0.05 then return false end
+	return now < j.startT + K.SPEC.JG_HOLD_MAX
+end
+
+function K.specEffect(name, p)
+	if type(p) ~= "table" or type(p.Data) ~= "table" then return end
+	local d, cf, now = p.Data, type(p.Config) == "table" and p.Config or {}, os.clock()
+	local ch = d.Character
+	if name == "TimeStop" then
+		K.TS.seen += 1
+		if p.Kind == "Stop" and typeof(d.Position) == "Vector3" and typeof(ch) == "Instance" then
+			local fr = tonumber(d.Freeze) or nOr(cf.Freeze, 0)
+			if fr <= 0 then return end
+			local a = { caster = ch, pos = d.Position, r = tonumber(d.Radius) or nOr(cf.Radius, 0), startT = now, untilT = now + fr + 0.3,
+				targets = {}, blocked = {}, stacks = {} }
+			local nt, nb = 0, 0
+			if typeof(d.Targets) == "table" then
+				for _, m in d.Targets do
+					if typeof(m) == "Instance" then a.targets[m] = true K.TS.frozenAt[m] = now nt += 1 end
+				end
+			end
+			if typeof(d.Blocked) == "table" then
+				for _, m in d.Blocked do
+					if typeof(m) == "Instance" then a.blocked[m] = true K.TS.frozenAt[m] = now nb += 1 end
+				end
+			end
+			K.TS.act[ch] = a
+			K.TS.last = ("Stop alvos=%d imunes=%d freeze=%.1f r=%.1f"):format(nt, nb, fr, a.r)
+		elseif p.Kind == "Resume" and typeof(ch) == "Instance" then
+			K.TS.act[ch] = nil
+		elseif p.Kind == "Stack" and typeof(d.Target) == "Instance" then
+			for _, a in K.TS.act do a.stacks[d.Target] = (a.stacks[d.Target] or 0) + 1 end
+		end
+	elseif name == "Juggernaut" then
+		K.JG.seen += 1
+		if typeof(ch) ~= "Instance" then return end
+		if p.Kind == "On" then
+			local dur = tonumber(d.Duration) or nOr(cf.Duration, 0)
+			if dur > 0 then
+				K.JG.act[ch] = { startT = now, untilT = now + dur + 0.2 }
+				K.JG.last = ("On dur=%.1f"):format(dur)
+			end
+		elseif p.Kind == "Off" then
+			K.JG.act[ch] = nil
+		end
+	end
+end
+function K.fxRoute(name, p)
+	if name == "TimeStop" or name == "Juggernaut" then K.specEffect(name, p) else K.gojoEffect(name, p) end
+end
+
+-- Cast inimigo de TimeStop: zona esférica (Radius real do config) seguindo o conjurador durante o Startup; a fuga reaproveita o motor de zonas do Gojo.
+function K.specOnCast(d, cf, st)
+	if not K.isTS(d.Id) then return end
+	local hrp = d.Character:FindFirstChild("HumanoidRootPart")
+	local rad = type(cf) == "table" and nOr(cf.Radius, 0) or 0
+	if not (hrp and rad > 0) then K.TS.noData += 1 return end
+	local now = os.clock()
+	K.gojoZone("TimeStop", { key = "TS:" .. tostring(d.Character), follow = d.Character, owner = d.Character, c = hrp.Position, r = rad, untilT = now + st + 0.2 })
+end
+
+-- TimeStop meu: só vale com o alvo dentro do Radius real depois do Startup, solto no neutro, sem imunidade/congelamento recente.
+function K.tsWorth(p, x)
+	local T, now = x.T, x.now
+	if not (T and T.hit) then return false end
+	local cf = AC.Abilities[p.id]
+	local rad = type(cf) == "table" and nOr(cf.Radius, 0) or 0
+	if rad <= 0 then return false end
+	if K.tsMine(now) or now < castUntil then return false end
+	if T.m:GetAttribute("Immune") == true or K.tsShielded(T.m, now) then return false end
+	if K.SPEC.TS_ASSUME_JG_IMMUNE and K.jgActive(T.m, now) then return false end
+	if heldDown(T.m) then return false end
+	local fa = K.TS.frozenAt[T.m]
+	if fa and now - fa < K.SPEC.TS_REFREEZE + nOr(cf.Freeze, 0) then return false end
+	if T.h.Health / math.max(T.h.MaxHealth, 1) <= K.SPEC.TS_MIN_HP then return false end
+	local drift = flat(vsm[T.m] or T.r.AssemblyLinearVelocity).Magnitude * (K.stOf(p.id, cf) + 0.1)
+	if T.d + drift > rad - K.SPEC.TS_EDGE then return false end
+	return not x.debuffed and vertOK(p, T, x.r)
+end
+
+-- Juggernaut meu: investida de WalkSpeed x Duration; só abre perseguindo um alvo que ela alcança, em campo aberto e sem Block na frente.
+function K.jgWorth(p, x)
+	local T, now = x.T, x.now
+	if not (T and T.hit and x.chasing and x.los) then return false end
+	if K.jgActive(LP.Character, now) or heldDown(T.m) then return false end
+	local cf = AC.Abilities[p.id]
+	if type(cf) ~= "table" then return false end
+	local dur, ws = nOr(cf.Duration, 0), nOr(cf.WalkSpeed, 0)
+	if dur <= 0 or ws <= 0 then return false end
+	if x.blocked and cf.Break == nil then return false end
+	local run = math.min(ws * dur * 0.8, 90)
+	return T.d >= K.SPEC.JG_MIN_D and T.d <= run and vertOK(p, T, x.r)
+end
+
+-- Juggernaut inimigo ativo vindo na minha direção (velocidade de aproximação >= WalkSpeed base).
+function K.jgIncoming(r, list, now)
+	local pos, best = r.Position, nil
+	for _, e in list do
+		if K.jgActive(e.m, now) and e.d <= 24 and e.d >= 3 then
+			local toMe = safeUnit(flat(pos - e.r.Position))
+			if flat(e.r.AssemblyLinearVelocity):Dot(toMe) >= K.WALK and (not best or e.d < best.d) then best = e end
+		end
+	end
+	return best
+end
+
+-- Beam/Laser inimigo: cápsula do conjurador na direção da mira, seguindo CastAim. Heurística por nome do Id (ver K.BEAM_EXTRA).
+function K.beamKind(id, cf)
+	if type(id) ~= "string" or type(cf) ~= "table" then return false end
+	if K.BEAM_EXTRA[id] then return true end
+	local s = id:lower()
+	return s:find("beam", 1, true) ~= nil or s:find("laser", 1, true) ~= nil
+end
+function K.beamOnCast(d, cf, st)
+	if not K.beamKind(d.Id, cf) then return end
+	local ch = d.Character
+	local hrp = ch:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	local dir = (typeof(d.Dir) == "Vector3" and d.Dir.Magnitude > 0.1) and d.Dir.Unit or hrp.CFrame.LookVector
+	local len = math.max(nOr(cf.Length, 0), nOr(cf.Range, 0), nOr(cf.Distance, 0), nOr(cf.Reach, 0))
+	if len <= 0 then len = 80 end
+	local half = math.max(nOr(cf.Width, 0) * 0.5, nOr(cf.Radius, 0), 3) + 1.5
+	local act = math.max(nOr(cf.Duration, 0), nOr(cf.Stream, 0), nOr(cf.Ticks, 0) * nOr(cf.Every, 0), 0.5)
+	local a = hrp.Position
+	K.gojoZone("Beam", { key = "Beam:" .. tostring(ch), owner = ch, beam = { char = ch, dir = dir, len = len }, a = a, b = a + dir * len, r = half,
+		untilT = os.clock() + st + act + 0.25 })
+end
+function K.beamAim(d)
+	if typeof(d.Dir) ~= "Vector3" or d.Dir.Magnitude < 0.1 then return end
+	for _, z in K.GJ.zones do
+		if z.kind == "Beam" and z.owner == d.Character and z.beam then z.beam.dir = d.Dir.Unit end
+	end
+end
+
+-- Red próprio: cast recente + origem em mim + orbe saindo para onde EU olho. (Antes: qualquer cast em 1.5 s anulava a zona do Red inimigo.)
+function K.ownOrb(from, to, now)
+	local c = LP.Character
+	local hrp = c and c:FindFirstChild("HumanoidRootPart")
+	if not hrp or now - (K.lastCastAt or -1e9) > 2 then return false end
+	local dir = flat(to - from)
+	if dir.Magnitude < 0.5 or (from - hrp.Position).Magnitude > 10 then return false end
+	if dir.Unit:Dot(safeUnit(flat(hrp.CFrame.LookVector))) < 0.6 then return false end
+	K.ownRedAt = now
+	return true
+end
+
+function K.specDiag()
+	local now, lines = os.clock(), {}
+	for id, cf in AC.Abilities do
+		local s = tostring(id):lower()
+		if s:find("time", 1, true) or s:find("stop", 1, true) or s:find("jugger", 1, true) or s:find("beam", 1, true) or s:find("laser", 1, true) then
+			local f = {}
+			if type(cf) == "table" then
+				for _, k in { "Startup", "Radius", "Freeze", "Immune", "Duration", "WalkSpeed", "Width", "Length", "Range", "Distance", "Stream", "Ticks", "Every", "Break", "Cooldown" } do
+					if cf[k] ~= nil then f[#f + 1] = k .. "=" .. tostring(cf[k]) end
+				end
+			end
+			lines[#lines + 1] = ("%s [ts=%s beam=%s] %s"):format(tostring(id), tostring(K.isTS(id)), tostring(K.beamKind(id, cf)), table.concat(f, " "))
+		end
+	end
+	table.sort(lines)
+	print("[AF] Spec: Ids candidatos em AC.Abilities:")
+	for _, l in lines do print("  " .. l) end
+	local nA = 0
+	for _ in K.TS.act do nA += 1 end
+	print(("[AF] Spec: hooks TimeStop=%s Juggernaut=%s | TS efeitos=%d ativos=%d sem dados=%d última=%s | JG efeitos=%d última=%s | meu TS=%s | hold JG=%s")
+		:format(tostring(K.GJ.hooked.TimeStop), tostring(K.GJ.hooked.Juggernaut), K.TS.seen, nA, K.TS.noData, K.TS.last, K.JG.seen, K.JG.last,
+			tostring(K.tsMine(now) ~= nil), tostring(K.spHold(now))))
+	note("TimeStop / Juggernaut / Beam", ("Ids candidatos: %d | hooks TS=%s JG=%s | detalhes no console (F9)."):format(#lines, tostring(K.GJ.hooked.TimeStop), tostring(K.GJ.hooked.Juggernaut)), 7, "info")
+end
+
 local function edgeThreat(pos, d, look, spd)
 	local st, gap = K.scanGap(pos, d, spd)
 	return st == "abyss" and gap ~= nil and gap <= look, gap
@@ -1351,7 +1587,12 @@ end
 
 -- Zonas de perigo das habilidades Gojo. Cada zona: esfera { c, r } ou cápsula { a, b, r }, com untilT; "follow" = Model
 -- cujo HumanoidRootPart define o centro em tempo real (Void segue o conjurador durante o Startup).
-local GJ_ON = { Void = "GojoVoid", Blue = "GojoBlue", Red = "GojoRed" }
+local GJ_ON = { Void = "GojoVoid", Blue = "GojoBlue", Red = "GojoRed", TimeStop = "GuardTS", Beam = "GuardBeam" }
+local function zoneEnabled(z)
+	if not S[GJ_ON[z.kind]] then return false end
+	if z.kind == "TimeStop" or z.kind == "Beam" then return S.BotDefense == true end
+	return S.GojoGuard == true
+end
 function K.gojoKind(id)
 	local s = type(id) == "string" and id:lower() or ""
 	if not s:find("gojo", 1, true) then return nil end
@@ -1376,6 +1617,13 @@ local function zoneDist(z, pos)
 		local hrp = z.follow.Parent and z.follow:FindFirstChild("HumanoidRootPart")
 		if hrp then z.c = hrp.Position end
 	end
+	if z.beam then
+		local hrp = z.beam.char.Parent and z.beam.char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			z.a = hrp.Position
+			z.b = z.a + z.beam.dir * z.beam.len
+		end
+	end
 	if z.a then return segDist(z.a, z.b, pos) end
 	return (pos - z.c).Magnitude
 end
@@ -1385,7 +1633,7 @@ function K.gojoActive(now)
 		local z = zs[i]
 		if now >= z.untilT then
 			table.remove(zs, i)
-		elseif S.GojoGuard and S[GJ_ON[z.kind]] then
+		elseif zoneEnabled(z) then
 			out[#out + 1] = z
 		end
 	end
@@ -1482,12 +1730,14 @@ end
 -- Alvo protegido: conjurador com Void em andamento (Startup + congelamento). ASSUNÇÃO: nesse intervalo ele não deve ser atacado;
 -- o atributo real de proteção não foi medido (o Diagnóstico Gojo imprime os atributos do alvo atual para confirmar).
 function K.gojoProtected(m)
-	if not S.GojoGuard then return false end
 	local now = os.clock()
-	for _, z in K.GJ.zones do
-		if z.kind == "Void" and z.owner == m and now < z.untilT then return true end
+	if S.GojoGuard then
+		for _, z in K.GJ.zones do
+			if z.kind == "Void" and z.owner == m and now < z.untilT then return true end
+		end
 	end
-	return false
+	-- v13.3: alvo com o escudo "IMMUNE" do TimeStop (FreezeShield / lista Blocked do Stop) também é protegido.
+	return K.tsShielded(m, now)
 end
 function K.gojoStep(c, h, r, now)
 	local zs = K.gojoActive(now)
@@ -1499,7 +1749,7 @@ function K.gojoStep(c, h, r, now)
 		if dist < lim then
 			act = true
 			K.GJ.escapeUntil = now + 0.25
-			if z.kind == "Void" then blockUntil = 0 end
+			if z.kind == "Void" or z.kind == "TimeStop" then blockUntil = 0 end
 			if ctrl and not Shared.Incapacitated(c) and now >= castUntil then
 				local dir = zoneEscape(z, pos, -safeUnit(flat(r.CFrame.LookVector)))
 				local tLeft = math.max(z.untilT - now, 0)
@@ -1561,28 +1811,36 @@ function K.gojoEffect(name, p)
 			K.gojoZone("Blue", { key = "Blue:" .. tostring(d.Character or d.Position), c = d.Position, r = rad, untilT = now + dur + 0.3 })
 		end
 	elseif name == "GojoRed" and p.Kind == "Orb" and typeof(d.From) == "Vector3" and typeof(d.To) == "Vector3" then
-		-- Red não traz Character: se eu conjurei há pouco, assume que o efeito é o meu e ignora (heurística).
-		if now - (K.lastCastAt or -1e9) < 1.5 then return end
+		-- Red não traz Character: ignora só se for MEU (ver K.ownOrb); qualquer outro vira zona de perigo.
+		if K.ownOrb(d.From, d.To, now) then return end
 		local len = (d.To - d.From).Magnitude
 		local spd = nOr(cf.Speed, 0)
 		local t = tonumber(d.Time) or (spd > 0 and len / spd or nil)
 		if not t then return end
-		K.gojoZone("Red", { a = d.From, b = d.To, r = 4, untilT = now + t + 0.25 })
+		K.gojoZone("Red", { a = d.From, b = d.To, r = math.max(4, nOr(cf.Radius, 0) + 1.5), untilT = now + t + 0.25 })
 		K.gojoZone("Red", { c = d.To, r = nOr(cf.BlastRadius, 0) + 2, untilT = now + t + 0.6 })
+	elseif name == "GojoRed" and (p.Kind == "Boom" or p.Kind == "Crush") then
+		-- NÃO medido: nomes dos campos de Boom/Crush (tenta Position, depois To). Sem posição, não faz nada.
+		if now - (K.ownRedAt or -1e9) < 4 then return end
+		local pos = (typeof(d.Position) == "Vector3" and d.Position) or (typeof(d.To) == "Vector3" and d.To) or nil
+		local rad = math.max(tonumber(d.Radius) or 0, nOr(cf.BlastRadius, 0), nOr(cf.Radius, 0))
+		if pos and rad > 0 then
+			K.gojoZone("Red", { key = "RedBoom:" .. tostring(pos), c = pos, r = rad + 2, untilT = now + 0.8 })
+		end
 	end
 end
 function K.gojoHook()
 	local o = RepS
 	for n in ("Modules.Client.Game.AbilityController.Moves"):gmatch("[^%.]+") do o = o and o:FindFirstChild(n) end
 	if not o then return end
-	for _, name in { "GojoBlue", "GojoRed", "GojoVoid" } do
+	for _, name in { "GojoBlue", "GojoRed", "GojoVoid", "TimeStop", "Juggernaut" } do
 		local mod = o:FindFirstChild(name)
 		local ok, m = false, nil
 		if mod and mod:IsA("ModuleScript") then ok, m = pcall(require, mod) end
 		if ok and type(m) == "table" and type(m.Effect) == "function" then
 			local orig = m.Effect
 			local wrapped = function(p, ...)
-				pcall(K.gojoEffect, name, p)
+				pcall(K.fxRoute, name, p)
 				return orig(p, ...)
 			end
 			if pcall(function() m.Effect = wrapped end) and m.Effect == wrapped then
@@ -1688,7 +1946,7 @@ local function skills(c, h, r, T, kind, now)
 			if go then
 				if T and p.kind ~= "heal" then prep(r, T, p, cf, now) end
 				local ok, res = pcall(Ability.Use, id)
-				if ok and res then pend[id] = now + holdOf(p, cf) return end
+				if ok and res then pend[id] = now + holdOf(p, cf) K.lastCastAt, K.lastCastId = now, id return end
 				pend[id] = now + 0.3
 			end
 		end
@@ -1704,6 +1962,17 @@ local function slotInfo(s)
 end
 local function eligible(p, x)
 	local T, f = x.T, x.force
+	-- v13.3: TimeStop e Juggernaut têm regra própria (antes caíam em "util"/"gap" genéricos e gastavam fora do alcance/duração).
+	if K.isTS(p.id) then return K.tsWorth(p, x) end
+	if p.id == "Juggernaut" then return K.jgWorth(p, x) end
+	-- Durante o MEU congelamento: só ataque em quem foi congelado e só com skill que cabe na janela restante.
+	local tsA = K.tsMine(x.now)
+	if tsA and p.kind ~= "heal" and p.kind ~= "reactive" then
+		if p.kind ~= "attack" or p.gap then return false end
+		if not (T and tsA.targets[T.m]) then return false end
+		local travel = (p.speed and p.speed > 0) and T.d / p.speed or 0
+		if K.stOf(p.id, AC.Abilities[p.id]) + p.del + travel > tsA.untilT - x.now - 0.05 then return false end
+	end
 	if p.gap then
 		if not (T and T.hit) or not vertOK(p, T, x.r) then return false end
 		local mx = p.reach * 0.95
@@ -1729,7 +1998,8 @@ local function eligible(p, x)
 		return x.kind == "unblockable" or x.kind == "skill" or (x.kind == "m1" and x.hp <= 50)
 	end
 	if not T or not T.hit then return false end
-	if x.blocked and not (S.BreakBlock and p.breaksBlock) and not (f and (p.reach or 0) >= 14 and (x.blockedFor or 0) >= K.BLOCK_PATIENCE) then return false end
+	-- v13.3: sem "paciência": de frente para um alvo que bloqueia, só skill que quebra Block. O resto espera o bot chegar atrás.
+	if x.blocked and not (S.BreakBlock and p.breaksBlock) then return false end
 	if not casterGroundedFor(p, x.c, x.h, x.r, T, x.now) then return false end
 	if not vertOK(p, T, x.r) then return false end
 	if S.PwrSafe and not K.powerSafe(T, x.now, x.stunOk or x.killMode, p) then return false end
@@ -1756,6 +2026,7 @@ local function useId(id, cf, p, r, T, now)
 	if ok and res then
 		pend[id] = now + holdOf(p, cf)
 		lastCast = id
+		K.lastCastId = id
 		K.lastCastDist = T and T.d or 16
 		K.lastCastAt = now
 		if p.kind == "buff" then K.buffUntil = now + K.BUFF_HOLD end
@@ -1805,6 +2076,8 @@ function K.abilityScore(e, T, x)
 	end
 	if p.gap then sc += x.chasing and 115 or -60 end
 	if p.kind == "buff" then sc += (d <= 24 and not x.chasing) and 55 or 18 end
+	if K.isTS(p.id) then sc += 210 end -- só chega aqui se tsWorth aprovou; sem isso perdia para qualquer skill de dano (ajuste)
+	if T and not x.blocked and K.guardAware(T.m, x.now) then sc += 70 end -- guardando e eu já estou atrás
 	if d <= 12 then
 		sc += (1 - math.clamp(p.st or 0.3, 0, 1)) * 75
 		if not p.speed then sc += 35 end
@@ -2186,7 +2459,7 @@ function K.aimOk(r, want, T)
 	return false
 end
 function K.flankDash(r, T, now)
-	local guard = T.m:GetAttribute("Blocking") == true or T.m:GetAttribute("Countering") == true
+	local guard = T.m:GetAttribute("Blocking") == true or T.m:GetAttribute("Countering") == true or (S.BackAttack and K.guardAware(T.m, now))
 	if not guard then return nil end
 	local rear = B.dirWant
 	if rear.Magnitude < 0.5 then return nil end
@@ -2269,7 +2542,10 @@ function K.bindBridge()
 	if okb and b then
 		local function addC(ok, c) if ok and c then onStop(function() pcall(function() c:Disconnect() end) end) end end
 		addC(pcall(b.On, b, "Hit", function(d)
-			if type(d) == "table" and d.Attacker == LP.Character and type(d.Id) == "string" and K.tlTake(d.Id) then K.tlStat(d.Id).h += 1 end
+			if type(d) == "table" and d.Attacker == LP.Character and type(d.Id) == "string" then
+				K.SPT.hitAt[d.Id] = os.clock()
+				if K.tlTake(d.Id) then K.tlStat(d.Id).h += 1 end
+			end
 		end))
 		addC(pcall(b.On, b, "Rejected", function(d)
 			if type(d) == "table" and type(d.Id) == "string" then
@@ -2296,10 +2572,13 @@ function K.bindBridge()
 					point = typeof(d.Point) == "Vector3" and d.Point or nil,
 					untilT = os.clock() + math.min(st + 0.18, 1.4), unblockable = unb, radius = rad, range = rng }
 				pcall(K.gojoOnCast, d, cf, st)
+				pcall(K.specOnCast, d, cf, st)
+				pcall(K.beamOnCast, d, cf, st)
 			end
 		end))
 		addC(pcall(b.On, b, "CastAim", function(d)
 			if type(d) == "table" and typeof(d.Character) == "Instance" then
+				pcall(K.beamAim, d)
 				local c = K.casts[d.Character]
 				if c then
 					if typeof(d.Dir) == "Vector3" then c.dir = d.Dir end
@@ -3137,10 +3416,11 @@ local function tick(c, h, r, now)
 	local style = S.RivalsAuto and "Equilibrado" or (S.BotStyle or "Matador")
 	local sp = (S.RivalsAuto and K.STYLE.Rivals) or K.STYLE[style] or K.STYLE.Matador
 	if bot and Tg and B.frontBlocked then K.fbSince = K.fbSince or now else K.fbSince = nil end
+	local spH = bot and K.spHold(now) or false -- Juggernaut meu recém-ativado: sem M1/skills/Block até o hit dele (K.spHold)
 
 	-- Postura de guarda (Equilibrado/Defensivo): com todas as skills em cooldown e o alvo perto, segura o Block em ciclos.
 	local stance = false
-	if sp.stanceOn and bot and S.BotDefense and not S.Block and Tg and not killMode and kind ~= "unblockable"
+	if sp.stanceOn and bot and S.BotDefense and not S.Block and Tg and not killMode and kind ~= "unblockable" and not spH
 		and now >= castUntil and not swNow and not Shared.Incapacitated(c) and Tg.d <= S.DetectR and not heldDown(Tg.m)
 		and (not inCombo or style == "Defensivo") and (allOnCd() or not S.BotSkills) then
 		stance = (now % (sp.stanceOn + sp.stanceOff)) < sp.stanceOn
@@ -3183,7 +3463,7 @@ local function tick(c, h, r, now)
 	end
 
 	-- 0) Proteção anti-Gojo: o movimento de fuga fica em K.guardMove; aqui ficam o dash de fuga e a trava de skills/Block.
-	local gojoEsc = bot and S.GojoGuard and K.gojoStep(c, h, r, now)
+	local gojoEsc = bot and (S.GojoGuard or S.BotDefense) and K.gojoStep(c, h, r, now)
 
 	-- 1) Esquiva de emergência SOMENTE para golpes Unblockable verificados
 	if bot and S.BotDefense and S.SmartDodge and kind == "unblockable" and th and canDash and not (killMode and ehp <= 0.16 and hpP > 0.24) then
@@ -3208,8 +3488,28 @@ local function tick(c, h, r, now)
 		end
 	end
 
+	-- 1b) Juggernaut inimigo ativo e vindo em cima: esquiva lateral (cooldown do dash e intervalo mínimo respeitados).
+	if not dashDec and bot and S.BotDefense and S.SmartDodge and canDash and not killMode and (now - (K.lastBotDashAt or 0)) >= 1.15 and dashReady("side", now) then
+		local jg = K.jgIncoming(r, list, now)
+		if jg then
+			local away = safeUnit(flat(pos - jg.r.Position))
+			local base = safeUnit(flat(jg.r.AssemblyLinearVelocity), -away)
+			local side = base:Cross(Vector3.yAxis)
+			local sg = B.fs or (math.random() < 0.5 and 1 or -1)
+			for _, ks in { sg, -sg } do
+				local sd = safeUnit(side * ks + away * 0.3)
+				if sd ~= Vector3.zero and dashClear(pos, sd, K.DASH_SIDE) then dashDec = { "side", sd } break end
+			end
+			if dashDec then
+				K.lastBotDashAt = now
+				setFace(jg.m, 0.2)
+				doDash(dashDec[1], dashDec[2], now)
+			end
+		end
+	end
+
 	-- 2) PRIORIDADE MÁXIMA: Disparar Skills / Combos / Finalizadores ANTES de qualquer dash ou block!
-	if not dashDec and now >= blockUntil and now >= K.GJ.escapeUntil and not (Tg and K.gojoProtected(Tg.m)) then
+	if not dashDec and not spH and now >= blockUntil and now >= K.GJ.escapeUntil and not (Tg and K.gojoProtected(Tg.m)) then
 		if bot then
 			if S.BotSkills then
 				casted = botCast(c, h, r, Tg, x, now)
@@ -3226,11 +3526,11 @@ local function tick(c, h, r, now)
 		if not B.travel or now < castUntil or now < blockUntil or T.d <= K.M1_R + 2.8 then
 			setFace(T.m, 0.18, K.M1_START * 0.75)
 		end
-		if S.BotM1 and not casted and not dashDec and now >= castUntil and now >= blockUntil and not K.RP then
+		if S.BotM1 and not casted and not dashDec and not spH and now >= castUntil and now >= blockUntil and not K.RP then
 			local m1Locked = now < K.m1CdUntil or c:GetAttribute("Iced") == true or c:GetAttribute("Encased") == true or c:GetAttribute("Disarmed") == true
 			local waitComboSkill = S.BotSkills and S.StunFit and not killMode and (chain.m == T.m and chain.idx == K.COMBO_N - 1 and chain.n >= 2 and now - chain.at <= 0.45 and attackReady(x, true))
 			if not m1Locked and not waitComboSkill and not Shared.Incapacitated(c) then
-				if T.hit and not B.frontBlocked then
+				if T.hit and not x.blocked then
 					local aim = tpos(T.m, K.M1_START * 0.75)
 					local closeEnough = T.d <= K.M1_R + 0.1 and math.abs(T.r.Position.Y - pos.Y) <= K.M1_HALFH + 0.5
 					if (aim and inBox(r, aim)) or closeEnough then
@@ -3275,7 +3575,7 @@ local function tick(c, h, r, now)
 			if S.Block or not bot then
 				blockUntil = now + S.BlockHold
 				setFace(th.m, S.BlockHold)
-			elseif bot and S.BotDefense and not skipAtkDef and now >= castUntil then
+			elseif bot and S.BotDefense and not skipAtkDef and not spH and now >= castUntil then
 				local blockLocked = now < K.blockLockUntil
 				if kind == "skill" and S.SmartDodge and canDash and dashCooldownOk and dashReady("side", now) and th.d <= S.DetectR + 2
 					and (style ~= "Defensivo" or hpP <= 0.30) then
@@ -3313,7 +3613,7 @@ local function tick(c, h, r, now)
 			local ady = math.abs(T.r.Position.Y - pos.Y)
 			local m = B.mode
 			local isRag = T.m:GetAttribute("Ragdolled") == true
-			local isGuarding = T.m:GetAttribute("Blocking") == true or T.m:GetAttribute("Countering") == true
+			local isGuarding = T.m:GetAttribute("Blocking") == true or T.m:GetAttribute("Countering") == true or (S.BackAttack and K.guardAware(T.m, now))
 
 			if m == "Recuando" and T.d < 14 and dashReady("side", now) and dashCooldownOk then
 				local bd = safeUnit(-B.fwd + B.right * B.strafe * 0.3)
@@ -3348,7 +3648,7 @@ local function tick(c, h, r, now)
 		end
 	end
 
-	if bot and (now < castUntil or K.RP or gojoEsc or (Tg and K.gojoProtected(Tg.m))) then wantPunch = false end
+	if bot and (now < castUntil or spH or K.RP or gojoEsc or (Tg and K.gojoProtected(Tg.m))) then wantPunch = false end
 end
 
 ---------------------------------------------------------------- movimento natural & anti-buracos
@@ -3519,7 +3819,14 @@ local function botMove(dt)
 	local eLook = safeUnit(flat(hr.CFrame.LookVector), -fwd)
 	local toMe = safeUnit(flat(pos - ep), -fwd)
 	local frontBlocked = false
-	if e.m:GetAttribute("Blocking") == true then frontBlocked = eLook:Dot(toMe) >= K.BLOCK_COS - 0.12 end
+	local blkNow = e.m:GetAttribute("Blocking") == true
+	if blkNow then K.guardSeen[e.m] = now end
+	local guardAw = blkNow or K.guardAware(e.m, now)
+	if S.BackAttack and guardAw then
+		frontBlocked = eLook:Dot(toMe) > K.REAR_COS -- guardando (agora ou há pouco): só "livre" quando estou atrás/lateral traseira
+	elseif blkNow then
+		frontBlocked = eLook:Dot(toMe) >= K.BLOCK_COS - 0.12
+	end
 	local dirWant = -eLook
 	local sideToward = (toMe:Cross(Vector3.yAxis):Dot(dirWant) >= 0) and -1 or 1
 	if B.fs == nil or now >= B.fsUntil then B.fs, B.fsUntil = sideToward, now + 0.55 end
@@ -3536,7 +3843,7 @@ local function botMove(dt)
 	end
 
 	local goal = dest
-	local guardT = S.Guard and (e.m:GetAttribute("Blocking") == true or isCountering)
+	local guardT = S.Guard and (guardAw or isCountering)
 	if guardT and fdist < 24 and B.los and (not immune or isCountering) and ady <= 5 and not onWanted and eLook:Dot(toMe) > 0.1 and not vert then
 		local ang = math.atan2(toMe:Cross(dirWant).Y, toMe:Dot(dirWant))
 		local lim = math.rad(78)
@@ -4190,6 +4497,7 @@ local function buildUI()
 	TargetsTab:CreateSection({ Text = "Proteção Anti-Gojo", Icon = "shield" })
 	tog(TargetsTab, "Proteção Anti-Gojo", "shield", "GojoGuard")
 	TargetsTab:CreateButton({ Name = "Diagnóstico Gojo (ids, hooks, zonas)", Icon = "info", Callback = K.gojoDiag })
+	TargetsTab:CreateButton({ Name = "Diagnóstico TimeStop / Juggernaut / Beam", Icon = "info", Callback = K.specDiag })
 	TargetsTab:CreateLabel({ Text = "Com Bot/Farm ligado: foge do Void/Blue/Red e não ataca o Gojo enquanto o Void dele está ativo. Id das habilidades e distância real de congelamento não foram medidos (use o diagnóstico).", Icon = "info" })
 
 	TargetsTab:CreateSection({ Text = "Hitbox Expander (Hurtbox)", Icon = "target" })
