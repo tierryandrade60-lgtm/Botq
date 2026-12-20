@@ -125,8 +125,8 @@ local S = {
 	GroundCastOnly = true, QuickBtn = true, InstantSkills = false,
 	RivalsAuto = false, RivalsMode = "1v1", RivalsAutoFight = true, RivalsAutoPrep = true, RivalsAutoRequeue = true,
 	RivalsGoTo = true, RivalsNpc = true, RivalsFillTo = 3,
-	-- Aba Teste
-	VortexUnblock = true, AntiStun = false,
+	Hitbox = false, HbSize = 10, HbTrans = 0.6, HbRange = 70, HbSpoof = false,
+	AntiStun = false, AntiRag = false, AntiCC = false, IncapOff = false,
 }
 local botReset -- declarado aqui: o Heartbeat (mais abaixo) o chama antes da definição real
 local K = {}
@@ -1915,10 +1915,9 @@ function K.bindBridge()
 				local st = K.stOf(d.Id, cf)
 				-- NÃO MEDIDO em jogo: cf.PullSpeed ~= nil pega qualquer habilidade do tipo "vórtice" (puxão físico contínuo,
 				-- ex.: Tornado PullSpeed=22, Implosion PullSpeed=26). Confirmado só para Tornado, pelo relato de que Block não
-				-- impede o puxão. Se alguma outra ability com PullSpeed bloquear normalmente, desligue S.VortexUnblock.
+				-- impede o puxão; as demais com PullSpeed entram por heurística até serem confirmadas em jogo.
 				local unb = cf ~= nil and (cf.Break ~= nil or nOr(cf.BlockPush, 0) >= 45 or cf.GrabDamage ~= nil or cf.Freeze ~= nil
-					or cf.Hold ~= nil or cf.Ice ~= nil or cf.Fear ~= nil or cf.Silence ~= nil
-					or (S.VortexUnblock and nOr(cf.PullSpeed, 0) > 0))
+					or cf.Hold ~= nil or cf.Ice ~= nil or cf.Fear ~= nil or cf.Silence ~= nil or nOr(cf.PullSpeed, 0) > 0)
 				local rad = math.max(nOr(cf and cf.Radius, 0), nOr(cf and cf.BlastRadius, 0), nOr(cf and cf.BurstRadius, 0), nOr(cf and cf.Width, 0) * 0.5, 6)
 				local rng = math.max(nOr(cf and cf.Range, 0), nOr(cf and cf.Distance, 0), nOr(cf and cf.Reach, 0) + nOr(cf and cf.Lunge, 0), nOr(cf and cf.Ahead, 0) + rad, rad, 18)
 				K.casts[d.Character] = { id = d.Id, dir = typeof(d.Dir) == "Vector3" and d.Dir or nil,
@@ -3306,13 +3305,6 @@ conn(RS.Heartbeat, function(dt)
 	if K.RV.wasBot and not botNow then botReset() end
 	K.RV.wasBot = botNow
 	if not c then setPunch(false) setBlock(false) autoRot, entered = false, false return end
-	-- Anti-Stun (aba Teste): só reescreve o WalkSpeed do SEU humanoid por cima do que o CombatController
-	-- aplica quando Stunned=true (CombatConfig.Stun.WalkSpeed=0). Não mexe no atributo Stunned, não mexe em
-	-- outros jogadores, e não foi testado contra um travamento de movimento feito puramente no servidor
-	-- (ex.: física/CFrame remoto) — status real só dá pra confirmar levando um stun em jogo.
-	if S.AntiStun and h and c:GetAttribute("Stunned") == true then
-		pcall(function() h.WalkSpeed = K.WALK end)
-	end
 	if S.StateESP or botNow then K.sweep(now) K.track(now) end
 	K.tlSweep(now)
 	acc += dt
@@ -3463,6 +3455,340 @@ conn(UIS.InputBegan, function(inp, gpe)
 		if Win._state == "Minimized" then Win:Restore() else Win:Minimize() end
 	end
 end)
+
+-- [TESTE-LOGIC-BEGIN]
+---------------------------------------------------------------- aba Teste: Hitbox Expander (Hurtbox), Anti-Stun, atributos
+-- Tudo aqui é lógica de CLIENTE e NÃO foi executado no jogo. Pontos NÃO MEDIDOS:
+--  * se o servidor valida o hit contra a Hurtbox replicada ou contra a cópia dele (mudar o Size aqui só afeta o que ESTE cliente enxerga);
+--  * se o CombatController lê Shared.Incapacitated em tempo de chamada (e não uma cópia local guardada no require);
+--  * como o jogo implementa o ragdoll (atributo, estado do Humanoid ou Motor6D).
+-- Use os botões de diagnóstico da aba para medir cada um antes de confiar.
+K.TS = { errAt = -1e9 }
+
+K.HB = {
+	NAME = "Hurtbox", -- informado pelo usuário: fica dentro de cada modelo de jogador
+	SIZE_MIN = 2, SIZE_MAX = 60, -- teto de cautela, não medido
+	orig = setmetatable({}, { __mode = "k" }), -- BasePart -> propriedades originais
+	cache = setmetatable({}, { __mode = "k" }), -- modelo -> { parts, at }
+	scanAt = 0, applied = 0, lastErr = nil,
+}
+
+-- Todas as BaseParts chamadas Hurtbox dentro do modelo (ou dentro de um contêiner chamado Hurtbox). Funciona com
+-- jogadores em qualquer pasta: o modelo vem do Humanoid, não do caminho no Workspace.
+function K.hbParts(m)
+	local HB, now = K.HB, os.clock()
+	local c = HB.cache[m]
+	if c and now - c.at < 2 then
+		local alive = true
+		for _, p in ipairs(c.parts) do
+			if p.Parent == nil then alive = false break end
+		end
+		if alive then return c.parts end
+	end
+	local parts = {}
+	for _, d in ipairs(m:GetDescendants()) do
+		if d:IsA("BasePart") then
+			local x = d
+			while x and x ~= m do
+				if x.Name == HB.NAME then parts[#parts + 1] = d break end
+				x = x.Parent
+			end
+		end
+	end
+	HB.cache[m] = { parts = parts, at = now }
+	return parts
+end
+
+function K.hbApply(part, size, trans)
+	local HB = K.HB
+	if not HB.orig[part] then
+		-- guarda o original ANTES de mexer (o mascaramento de leitura devolve este valor)
+		HB.orig[part] = { Size = part.Size, Transparency = part.Transparency, CanCollide = part.CanCollide, Massless = part.Massless }
+	end
+	local want = Vector3.new(size, size, size)
+	if part.Size ~= want then part.Size = want end
+	if part.Transparency ~= trans then part.Transparency = trans end
+	if part.CanCollide then part.CanCollide = false end -- evita empurrar/prender o seu personagem
+	if not part.Massless then part.Massless = true end
+end
+
+function K.hbRestore(part)
+	local o = K.HB.orig[part]
+	if not o then return end
+	K.HB.orig[part] = nil
+	if part.Parent ~= nil then
+		pcall(function()
+			part.Size = o.Size
+			part.Transparency = o.Transparency
+			part.CanCollide = o.CanCollide
+			part.Massless = o.Massless
+		end)
+	end
+end
+
+function K.hbRestoreAll()
+	for p in pairs(K.HB.orig) do K.hbRestore(p) end
+	K.HB.applied = 0
+end
+
+-- Expande só os alvos vivos dentro de S.HbRange; o resto volta ao original na hora. Ignora o seu personagem e aliados.
+function K.hbTick()
+	local HB = K.HB
+	local c, _, r = me()
+	if not (S.Hitbox and r) then
+		if next(HB.orig) ~= nil then K.hbRestoreAll() end
+		return
+	end
+	local size = math.clamp(S.HbSize, HB.SIZE_MIN, HB.SIZE_MAX)
+	local trans = math.clamp(S.HbTrans, 0, 1)
+	local keep, n = {}, 0
+	for hum in pairs(Hums) do
+		local m = hum.Parent
+		if m and m ~= c and m:IsA("Model") and hum.Health > 0 then
+			local root = m:FindFirstChild("HumanoidRootPart")
+			if root and (root.Position - r.Position).Magnitude <= S.HbRange
+				and not K.isTeammate(m, Players:GetPlayerFromCharacter(m)) then
+				for _, p in ipairs(K.hbParts(m)) do
+					local ok, err = pcall(K.hbApply, p, size, trans)
+					if ok then
+						keep[p] = true
+						n = n + 1
+					else
+						HB.lastErr = tostring(err)
+					end
+				end
+			end
+		end
+	end
+	for p in pairs(HB.orig) do
+		if not keep[p] then K.hbRestore(p) end
+	end
+	HB.applied = n
+end
+
+-- Mascara leituras de Size/Transparency/CanCollide/Massless das Hurtboxes alteradas feitas por scripts do jogo.
+-- Efeito colateral: se o próprio CombatController do jogo usa o Size da Hurtbox para decidir o hit no cliente, ele passa
+-- a ler o tamanho ORIGINAL e a expansão perde efeito. Por isso fica desligado por padrão. O hook é instalado uma vez por
+-- sessão e fica transparente (repassa tudo) quando desligado; não dá para removê-lo.
+-- Não esconde os sinais Changed/GetPropertyChangedSignal.
+function K.hbSpoofSet(on)
+	local st = G.AF_HB_SPOOF
+	if not st then
+		st = { hooked = false, on = false }
+		G.AF_HB_SPOOF = st
+	end
+	st.orig, st.on = K.HB.orig, false
+	if not on then return true end
+	if not st.hooked then
+		if not (type(hookmetamethod) == "function" and type(checkcaller) == "function" and type(newcclosure) == "function") then
+			return false, "o executor não tem hookmetamethod/checkcaller/newcclosure"
+		end
+		local okH, err = pcall(function()
+			local old
+			old = hookmetamethod(game, "__index", newcclosure(function(self, key)
+				local s = G.AF_HB_SPOOF
+				if s and s.on and type(key) == "string" then
+					local o = s.orig[self]
+					if o ~= nil and o[key] ~= nil and not checkcaller() then return o[key] end
+				end
+				return old(self, key)
+			end))
+		end)
+		if not okH then return false, tostring(err) end
+		st.hooked = true
+	end
+	st.on = true
+	return true
+end
+
+-- Anti-stun em mim: atributos que o jogo usa no seu personagem (nomes lidos por este próprio script; o valor padrão
+-- "false" é o que o código do jogo compara com `== true`). O servidor continua com o estado dele.
+K.AS = {
+	GROUPS = {
+		AntiStun = { "Stunned" },
+		AntiRag = { "Ragdolled" },
+		AntiCC = { "Frozen", "Iced", "Encased", "Silenced", "Disarmed" },
+	},
+	conns = {}, bound = nil, ragAt = -1e9, cleared = 0,
+}
+
+function K.asSweep(c)
+	if not c then return end
+	if not (S.AntiStun or S.AntiRag or S.AntiCC) then return end
+	for key, names in pairs(K.AS.GROUPS) do
+		if S[key] then
+			for _, n in ipairs(names) do
+				if c:GetAttribute(n) == true then
+					if n == "Ragdolled" then K.AS.ragAt = os.clock() end
+					pcall(c.SetAttribute, c, n, false)
+					K.AS.cleared = K.AS.cleared + 1
+				end
+			end
+		end
+	end
+end
+
+function K.asBind(c)
+	for _, cn in ipairs(K.AS.conns) do pcall(cn.Disconnect, cn) end
+	K.AS.conns, K.AS.bound = {}, c
+	if not c then return end
+	for _, names in pairs(K.AS.GROUPS) do
+		for _, n in ipairs(names) do
+			K.AS.conns[#K.AS.conns + 1] = c:GetAttributeChangedSignal(n):Connect(function() K.asSweep(c) end)
+		end
+	end
+	K.asSweep(c)
+end
+
+function K.asTick(now)
+	local c = LP.Character
+	if c ~= K.AS.bound then K.asBind(c) end
+	if not c then return end
+	K.asSweep(c)
+	-- Só mexe no Humanoid logo depois de ter visto Ragdolled=true, para não atrapalhar dash/estados normais.
+	if S.AntiRag and now - K.AS.ragAt <= 1.5 then
+		local h = c:FindFirstChildOfClass("Humanoid")
+		if h and h.Health > 0 then
+			if h.PlatformStand then h.PlatformStand = false end
+			local st = h:GetState()
+			local T = Enum.HumanoidStateType
+			if st == T.Ragdoll or st == T.FallingDown or st == T.PlatformStanding then h:ChangeState(T.GettingUp) end
+		end
+	end
+end
+
+-- Faz Shared.Incapacitated devolver false só para o seu personagem. IO.calls conta quantas vezes o jogo/bot consultou a
+-- função com o override ativo; se ficar em 0 mesmo agindo, o jogo guardou uma cópia da função e o override não pega.
+K.IO = { orig = Shared.Incapacitated, on = false, calls = 0 }
+function K.incapApply(on)
+	local IO = K.IO
+	on = on == true
+	if on == IO.on then return true end
+	if type(IO.orig) ~= "function" then return false, "Shared.Incapacitated não é uma função" end
+	local want
+	if on then
+		local orig = IO.orig
+		want = function(c, ...)
+			if S.IncapOff and c == LP.Character then
+				IO.calls = IO.calls + 1
+				return false
+			end
+			return orig(c, ...)
+		end
+	else
+		want = IO.orig
+	end
+	local ok = pcall(function() Shared.Incapacitated = want end)
+	if not ok or Shared.Incapacitated ~= want then return false, "o módulo Shared está protegido contra escrita" end
+	IO.on = on
+	return true
+end
+
+conn(RS.Heartbeat, function()
+	local now = os.clock()
+	local ok, err = pcall(function()
+		K.asTick(now)
+		if now - K.HB.scanAt >= 0.15 then
+			K.HB.scanAt = now
+			K.hbTick()
+		end
+	end)
+	if not ok and now - K.TS.errAt > 5 then
+		K.TS.errAt = now
+		warn("[AF][Teste]", err)
+	end
+end)
+onStop(function()
+	K.hbRestoreAll()
+	if G.AF_HB_SPOOF then G.AF_HB_SPOOF.on = false end
+	K.incapApply(false)
+	for _, cn in ipairs(K.AS.conns) do pcall(cn.Disconnect, cn) end
+end)
+
+-- Diagnósticos (imprimem no console F9)
+function K.attrDump(label, inst, out)
+	local t, names = inst:GetAttributes(), {}
+	for k in pairs(t) do names[#names + 1] = k end
+	table.sort(names)
+	out[#out + 1] = ("[%s] %s: %d atributos"):format(label, inst:GetFullName(), #names)
+	for _, k in ipairs(names) do out[#out + 1] = ("    %s = %s (%s)"):format(k, tostring(t[k]), typeof(t[k])) end
+end
+
+function K.nearestOther()
+	local c, _, r = me()
+	if not r then return nil end
+	local best, bd
+	for hum in pairs(Hums) do
+		local m = hum.Parent
+		local hr = m and m ~= c and m:IsA("Model") and m:FindFirstChild("HumanoidRootPart")
+		if hr then
+			local d = (hr.Position - r.Position).Magnitude
+			if not bd or d < bd then best, bd = m, d end
+		end
+	end
+	return best, bd
+end
+
+function K.hbDiag()
+	local out, folders, nModels, nParts = {}, {}, 0, 0
+	local c = LP.Character
+	for hum in pairs(Hums) do
+		local m = hum.Parent
+		if m and m:IsA("Model") and m ~= c then
+			nModels = nModels + 1
+			local pf = m.Parent and m.Parent:GetFullName() or "?"
+			folders[pf] = (folders[pf] or 0) + 1
+			local parts = K.hbParts(m)
+			nParts = nParts + #parts
+			if nModels <= 40 then
+				out[#out + 1] = ("modelo %s | jogador=%s | hurtboxes=%d"):format(m:GetFullName(), tostring(Players:GetPlayerFromCharacter(m) ~= nil), #parts)
+				for _, p in ipairs(parts) do
+					out[#out + 1] = ("    %s %s Size=%s Transp=%s CanCollide=%s CanQuery=%s CanTouch=%s Anchored=%s Massless=%s"):format(
+						p.ClassName, p:GetFullName(), tostring(p.Size), tostring(p.Transparency), tostring(p.CanCollide),
+						tostring(p.CanQuery), tostring(p.CanTouch), tostring(p.Anchored), tostring(p.Massless))
+				end
+			end
+		end
+	end
+	local mine = c and K.hbParts(c) or {}
+	out[#out + 1] = ("seu personagem: %d Hurtbox(es) (ignoradas pelo expansor)"):format(#mine)
+	for pf, n in pairs(folders) do out[#out + 1] = ("pasta dos modelos: %s -> %d"):format(pf, n) end
+	for _, line in ipairs(out) do print("[AF][Teste]", line) end
+	note("Teste", ("%d modelos, %d Hurtbox(es). Detalhes no console (F9)."):format(nModels, nParts), 5, nParts > 0 and "success" or "warning")
+end
+
+function K.attrDumpAll(target)
+	local out = {}
+	if target then
+		local m = K.nearestOther()
+		if not m then note("Teste", "Nenhum alvo encontrado.", 3, "warning") return end
+		K.attrDump("alvo", m, out)
+		local h = m:FindFirstChildOfClass("Humanoid")
+		if h then K.attrDump("alvo.Humanoid", h, out) end
+		local p = Players:GetPlayerFromCharacter(m)
+		if p then K.attrDump("alvo.Player", p, out) end
+	else
+		K.attrDump("eu", LP, out)
+		if LP.Character then
+			K.attrDump("eu.Character", LP.Character, out)
+			local h = LP.Character:FindFirstChildOfClass("Humanoid")
+			if h then K.attrDump("eu.Humanoid", h, out) end
+		end
+	end
+	for _, line in ipairs(out) do print("[AF][Teste]", line) end
+	note("Teste", "Atributos impressos no console (F9).", 3, "info")
+end
+
+function K.testStatus()
+	local sp = G.AF_HB_SPOOF
+	print("[AF][Teste]", ("Hitbox: ligado=%s expandidas=%d erro=%s | M1_REACH=%.2f st"):format(
+		tostring(S.Hitbox), K.HB.applied, tostring(K.HB.lastErr), K.M1_REACH or 0))
+	print("[AF][Teste]", ("Mascarar leituras: hook=%s ativo=%s"):format(tostring(sp and sp.hooked), tostring(sp and sp.on)))
+	print("[AF][Teste]", ("Anti-stun: atributos limpos=%d | Incapacitated override=%s consultas=%d"):format(
+		K.AS.cleared, tostring(K.IO.on), K.IO.calls))
+	note("Teste", "Status impresso no console (F9).", 3, "info")
+end
+-- [TESTE-LOGIC-END]
 
 ---------------------------------------------------------------- interface AetherUI
 local function toSet(o)
@@ -3635,7 +3961,7 @@ local function buildUI()
 	SettingsTab:CreateSection({ Text = "Ações Rápidas", Icon = "power" })
 	SettingsTab:CreateLabel({ Text = "Atalhos PC: B = Bot ON/OFF  •  RightShift = Minimizar", Icon = "info" })
 	SettingsTab:CreateButton({ Name = "Desligar tudo", Icon = "stop", Callback = function()
-		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP", "RivalsAuto", "InstantSkills" } do
+		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP", "RivalsAuto", "InstantSkills", "Hitbox", "HbSpoof", "AntiStun", "AntiRag", "AntiCC", "IncapOff" } do
 			if TG[k] then TG[k]:Set(false) end
 		end
 		note("AutoFight", "Todas as funções foram desligadas.", 3, "warning")
@@ -3644,41 +3970,40 @@ local function buildUI()
 		if G.AF_STOP then G.AF_STOP() end
 	end })
 
-	-- Aba Teste: experimentos pontuais, sempre self-only (seu personagem), nunca mexe em outro jogador.
-	local TestTab = Win:CreateTab("Teste", "flask")
-	TestTab:CreateSection({ Text = "Anti-CC (você)", Icon = "shield" })
-	tog(TestTab, "Anti-Stun (reseta seu WalkSpeed enquanto Stunned)", "shield", "AntiStun")
-	TestTab:CreateLabel({ Text = "Só reescreve seu WalkSpeed local todo frame. Não remove o atributo Stunned nem qualquer travamento aplicado puramente pelo servidor. Teste levando um stun real para confirmar.", Icon = "info" })
-	tog(TestTab, "Tratar vórtices (Tornado/Implosion) como Unblockable", "wind", "VortexUnblock")
-	TestTab:CreateLabel({ Text = "Faz o SmartDodge (Alvos > Esquiva Inteligente) esquivar de puxões com Block ligado. Confirmado em jogo só para Tornado; outras skills com PullSpeed são heurística.", Icon = "info" })
+	-- Aba Teste (experimental): Hitbox Expander, Anti-Stun em mim e diagnósticos. Nada aqui liga sozinho ao carregar.
+	local TestTab = Win:CreateTab("Teste", "bolt")
+	TestTab:CreateSection({ Text = "Hitbox Expander (Hurtbox)", Icon = "target" })
+	tog(TestTab, "Hitbox Expander", "target", "Hitbox", function(v) if not v then K.hbRestoreAll() end end, false)
+	sld(TestTab, "Tamanho da Hitbox", "grid", "HbSize", K.HB.SIZE_MIN, K.HB.SIZE_MAX, 1, " st")
+	sld(TestTab, "Transparência (0 = visível, 1 = invisível)", "eye", "HbTrans", 0, 1, 0.05, "")
+	sld(TestTab, "Só expandir alvos até", "crosshair", "HbRange", 20, 200, 5, " st")
+	tog(TestTab, "Mascarar leituras da Hurtbox (anti-scan)", "shield", "HbSpoof", function(v)
+		local ok, why = K.hbSpoofSet(v)
+		if not ok then
+			note("Teste", "Não foi possível mascarar: " .. tostring(why), 5, "warning")
+			task.defer(function() if TG.HbSpoof then TG.HbSpoof:Set(false) end end)
+		end
+	end, false)
+	TestTab:CreateLabel({ Text = "Ignora você e aliados. Só mexe em alvos vivos dentro do alcance; o resto volta ao original. Se o servidor valida o hit com a cópia dele, aumentar aqui não muda nada: use Diagnóstico e o teste de alcance.", Icon = "info" })
 
-	TestTab:CreateSection({ Text = "Atributos (diagnóstico)", Icon = "list" })
-	local ATTR_LIST = { "Stunned", "Ragdolled", "Blocking", "Frozen", "Iced", "Encased", "Silenced", "Immune", "Countering" }
-	local attrLabel = TestTab:CreateLabel({ Text = "Atributos: (aguardando personagem)", Icon = "eye" })
-	local function readAttrs()
-		local c = LP.Character
-		if not c then return "Atributos: (sem Character)" end
-		local parts = {}
-		for _, a in ATTR_LIST do
-			local v = c:GetAttribute(a)
-			if v ~= nil then parts[#parts + 1] = a .. "=" .. tostring(v) end
+	TestTab:CreateSection({ Text = "Anti-Stun (em mim)", Icon = "heart" })
+	tog(TestTab, "Anti-Stun (atributo Stunned)", "heart", "AntiStun", nil, false)
+	tog(TestTab, "Anti-Ragdoll (atributo Ragdolled + estado do Humanoid)", "heart", "AntiRag", nil, false)
+	tog(TestTab, "Anti-CC (Frozen/Iced/Encased/Silenced/Disarmed)", "heart", "AntiCC", nil, false)
+	tog(TestTab, "Ignorar Incapacitado (controle do jogo)", "bolt", "IncapOff", function(v)
+		local ok, why = K.incapApply(v)
+		if not ok then
+			note("Teste", "Override indisponível: " .. tostring(why), 5, "warning")
+			task.defer(function() if TG.IncapOff then TG.IncapOff:Set(false) end end)
 		end
-		return #parts > 0 and ("Atributos ativos: " .. table.concat(parts, ", ")) or "Atributos ativos: nenhum"
-	end
-	conn(RS.Heartbeat, function()
-		if attrLabel and attrLabel.SetText then pcall(attrLabel.SetText, attrLabel, readAttrs()) end
-	end)
-	TestTab:CreateButton({ Name = "Atualizar leitura de atributos", Icon = "refresh", Callback = function()
-		if attrLabel and attrLabel.SetText then pcall(attrLabel.SetText, attrLabel, readAttrs()) end
-	end })
-	TestTab:CreateButton({ Name = "Limpar Stunned/Ragdolled/Frozen/Iced/Encased/Silenced (você)", Icon = "trash", Callback = function()
-		local c = LP.Character
-		if not c then return end
-		for _, a in { "Stunned", "Ragdolled", "Frozen", "Iced", "Encased", "Silenced" } do
-			pcall(function() c:SetAttribute(a, false) end)
-		end
-		note("Teste", "Tentei limpar os atributos de CC. Se o servidor for autoritativo neles, voltam sozinhos no próximo tick dele.", 5, "info")
-	end })
+	end, false)
+	TestTab:CreateLabel({ Text = "Isto muda o que o SEU cliente acredita. O servidor mantém o estado dele e pode continuar bloqueando suas ações.", Icon = "info" })
+
+	TestTab:CreateSection({ Text = "Diagnóstico (console F9)", Icon = "info" })
+	TestTab:CreateButton({ Name = "Diagnóstico Hurtbox (pastas e partes)", Icon = "target", Callback = K.hbDiag })
+	TestTab:CreateButton({ Name = "Atributos: eu", Icon = "user", Callback = function() K.attrDumpAll(false) end })
+	TestTab:CreateButton({ Name = "Atributos: alvo mais próximo", Icon = "crosshair", Callback = function() K.attrDumpAll(true) end })
+	TestTab:CreateButton({ Name = "Status das funções de Teste", Icon = "refresh", Callback = K.testStatus })
 end
 
 buildUI()
