@@ -1,4 +1,8 @@
---[[ AutoFight v12 Pro • AetherUI • Bot Focado em Kill, M1 & Skills
+--[[ AutoFight v13 Pro • AetherUI • Bot Focado em Kill, M1 & Skills
+Novidades da v13 (interface simplificada):
+ • Aba Bot: só liga/desliga, estilo e botão flutuante. M1, skills, quebra-block, finalização, defesa e parkour ficam integrados e fixos.
+ • Aba Rivals: um único botão "Farm Rivals" + escolha de modo (1v1 / 2v2 / Ranked). Fila, reentrada, pick de skills, luta e saída da tela de resultado são automáticos.
+ • No Rivals o bot usa um perfil próprio (equilibrado/defensivo, não configurável): Block, esquiva e recuo enquanto as skills estão em cooldown.
 Novidades da v12 (Rivals Auto Farm reescrito):
  • Auto Farm Rivals: ao ligar, vai ao Rivals (DuelAnywhere ou portal LobbyPortal), entra na fila do modo escolhido (Rivals 1v1 / 2v2 / Ranked) e re-entra após cada partida.
  • Não vota mapa e não bane nada. Na fase Pick, se algum slot ficou sem skill (ex.: ban), completa com FAVORITOS sem mexer nas já equipadas e confirma Ready pela própria UI.
@@ -699,7 +703,11 @@ K.STYLE = {
 	Matador = { scale = 0.6 },
 	Equilibrado = { scale = 1.3, stanceOn = 0.45, stanceOff = 0.8 },
 	Defensivo = { scale = 2.4, stanceOn = 0.9, stanceOff = 0.3, hold = 0.45 },
+	-- Perfil fixo do Farm Rivals (equilibrado/defensivo). Valores de ajuste, não calibrados no jogo.
+	Rivals = { scale = 1.8, stanceOn = 0.6, stanceOff = 0.5, hold = 0.35 },
 }
+-- Recuo do Farm Rivals: com todas as skills em cooldown, recua KITE_ON s a cada KITE_PERIOD s (valores de ajuste).
+K.KITE_PERIOD, K.KITE_ON = 2.4, 0.9
 -- Contra alvo com Block na frente, skill sem quebra-block espera o flanco; após tantos segundos presa, libera (alcance >= 14).
 K.BLOCK_PATIENCE = 4
 
@@ -2324,6 +2332,11 @@ function K.rivalsStep(c, now)
 				rv.pickBusy = false
 			end)
 		end
+		-- Preso na tela de resultado: sai pelo mesmo "Leave" do antigo botão manual (comportamento não verificado no jogo).
+		if rv.phase == "Result" and (now - rv.resultAt) > 12 and (now - (rv.leaveAt or -1e9)) > 10 then
+			rv.leaveAt = now
+			task.spawn(K.rivalsInvoke, "Leave")
+		end
 		return
 	end
 	if rv.phase == "Result" and (now - rv.resultAt) < 1.8 then return end
@@ -2489,7 +2502,6 @@ function K.rivalsWatch(c, now)
 			K.RV.relax, K.tdAt = true, 0
 			note("Rivals", "Sem alvo com a partida valendo: desliguei a heurística de time (Team/Highlight). Só aliado explícito é poupado.", 6, "warning")
 		end
-		K.rivalsDiag()
 	end
 end
 
@@ -2723,8 +2735,8 @@ local function tick(c, h, r, now)
 	local ehp = (bot and Tg) and (Tg.h.Health / math.max(Tg.h.MaxHealth, 1)) or 1
 	local killMode = bot and S.FinishKill and Tg ~= nil and (ehp <= 0.38 or (Tg.hit and heldDown(Tg.m)))
 	local inCombo = bot and Tg ~= nil and chain.m == Tg.m and chain.n >= 1 and now - chain.last <= 0.72
-	local style = S.BotStyle or "Matador"
-	local sp = K.STYLE[style] or K.STYLE.Matador
+	local style = S.RivalsAuto and "Equilibrado" or (S.BotStyle or "Matador")
+	local sp = (S.RivalsAuto and K.STYLE.Rivals) or K.STYLE[style] or K.STYLE.Matador
 	if bot and Tg and B.frontBlocked then K.fbSince = K.fbSince or now else K.fbSince = nil end
 
 	-- Postura de guarda (Equilibrado/Defensivo): com todas as skills em cooldown e o alvo perto, segura o Block em ciclos.
@@ -3128,9 +3140,17 @@ local function botMove(dt)
 	end
 	local goalDir = safeUnit(flat(goal - pos), fwd)
 
+	local kite = false
+	if S.RivalsAuto and K.isInDuelMatch() and not vert and not casting and fdist < 12 and ehp > 0.38 and e.hit
+		and e.m:GetAttribute("Stunned") ~= true and e.m:GetAttribute("Ragdolled") ~= true
+		and not (chain.m == e.m and chain.n >= 1 and now - chain.last <= 0.72)
+		and (now % K.KITE_PERIOD) < K.KITE_ON and allOnCd() then
+		local back = safeUnit(-fwd + right * organicStrafe * 0.55)
+		kite = back ~= Vector3.zero and groundAt(pos + back * 5, 12)
+	end
 	local mv, mode, chasing = Vector3.zero, "Lutando", false
 	local chk = true
-	if hp <= S.RetreatAt / 100 and ehp > hp and fdist < 18 then
+	if kite or (hp <= S.RetreatAt / 100 and ehp > hp and fdist < 18) then
 		mode = "Recuando"
 		mv = safeUnit(-fwd + right * organicStrafe * 0.55)
 	elseif K.RP and K.RP.W and not vert then
@@ -3461,12 +3481,12 @@ local function buildUI()
 		})
 	end
 
-	-- Aba Bot Pro (tudo integrado)
-	local BotTab = Win:CreateTab("Bot Pro", "sword")
-	BotTab:CreateSection({ Text = "Controle Principal", Icon = "bolt" })
-	tog(BotTab, "Ativar Bot Pro (Tecla B)", "sword", "Bot", applyBot, false)
+	-- Aba Bot: simples. Todo o resto (M1, skills, quebra-block, finalização, defesa, parkour) está integrado e fixo.
+	local BotTab = Win:CreateTab("Bot", "sword")
+	BotTab:CreateSection({ Text = "Bot", Icon = "bolt" })
+	tog(BotTab, "Ativar Bot (Tecla B)", "sword", "Bot", applyBot, false)
 	BotTab:CreateDropdown({
-		Name = "Estilo de Combate do Bot",
+		Name = "Estilo de Combate",
 		Icon = "flame",
 		Options = { "Matador", "Equilibrado", "Defensivo" },
 		CurrentOption = { S.BotStyle },
@@ -3478,81 +3498,14 @@ local function buildUI()
 		end,
 	})
 	tog(BotTab, "Botão flutuante rápido (BOT)", "grid", "QuickBtn", function(v) bb.Visible = v end)
+	BotTab:CreateLabel({ Text = "Integrado: M1 em combo, skills, quebra-block, finalização (<=38% HP), defesa tática e parkour.", Icon = "info" })
 
-	BotTab:CreateSection({ Text = "Ataque & Kill Integrados", Icon = "sword" })
-	tog(BotTab, "Focar vida baixa (<=30% / <=39%, mapa todo)", "heart", "LowHPPrio")
-	tog(BotTab, "Auto M1 integrado (Combos #1-#4 + Finisher)", "sword", "BotM1")
-	tog(BotTab, "Kill Aura & Multi-Alvo no Bot", "flame", "BotAura")
-	tog(BotTab, "Skills inteligentes integradas", "bolt", "BotSkills")
-	tog(BotTab, "Modo Finalização (Foco total em Kill <= 38% HP)", "target", "FinishKill")
-	sld(BotTab, "Cooldown do M1", "gauge", "M1Mul", 30, 100, 5, "%", cfg)
-	sld(BotTab, "Distância de trocação", "target", "Stand", 2, 6.5, 0.25, " st")
-
-	BotTab:CreateSection({ Text = "Maestria de Habilidades", Icon = "crosshair" })
-	tog(BotTab, "Skills instantâneas (Startup 0, cliente)", "bolt", "InstantSkills", K.instantApply)
-	tog(BotTab, "Trava de chão (não usar skill no ar)", "shield", "GroundCastOnly")
-	tog(BotTab, "Encaixar skills no Stun (M1 #1-#3)", "bolt", "StunFit")
-	tog(BotTab, "Quebra-Block automático", "flame", "BreakBlock")
-	tog(BotTab, "Recast inteligente", "refresh", "SmartRecast")
-	sld(BotTab, "HP para usar cura", "heart", "HealAt", 15, 85, 5, "%")
-	sld(BotTab, "Margem de alcance das skills", "target", "Margin", 70, 115, 5, "%")
-	tog(BotTab, "Antecipação de movimento (Predict)", "crosshair", "Predict")
-	tog(BotTab, "Checar linha de visão (LoS)", "eye", "LoS")
-	tog(BotTab, "Poderes em ordem (1 → 2 → 3)", "list", "BCombo", function() seq.s, seq.wait = 1, 0 end)
-	tog(BotTab, "Segurança anti-whiff (powerSafe)", "check", "PwrSafe")
-	tog(BotTab, "Verificar obstrução de mira MouseAim", "crosshair", "AimCheck")
-	tog(BotTab, "Poder cronometrado no ragdoll", "clock", "RagTime", function(v) if not v then K.RP = nil end end)
-
-	BotTab:CreateSection({ Text = "Defesa Tática & Movimento", Icon = "activity" })
-	tog(BotTab, "Defesa tática (sem spam de Block/Dash)", "shield", "BotDefense")
-	tog(BotTab, "Esquiva só em Unblockable / Skill perigosa", "bolt", "SmartDodge")
-	tog(BotTab, "Flanco só contra Block/Counter", "shield", "Guard")
-	tog(BotTab, "Movimentação e câmera naturais", "activity", "NaturalMove")
-	tog(BotTab, "Pular buracos e escombros", "bolt", "GapParkour")
-	tog(BotTab, "Dash em vãos largos", "play", "GapDash")
-	tog(BotTab, "Perseguir pouso pós-finisher", "target", "PostRagChase")
-	tog(BotTab, "Pressão de Ring-Out nas bordas", "warning", "RingOut")
-	sld(BotTab, "Distância p/ Dash de aproximação", "play", "DashGap", 12, 35, 1, " st")
-	sld(BotTab, "Chance de Block tático", "shield", "BlockReady", 0, 80, 5, "%")
-
-	BotTab:CreateSection({ Text = "Diagnóstico & Hotbar", Icon = "info" })
-	BotTab:CreateButton({ Name = "Inspecionar habilidades equipadas", Icon = "list", Callback = function()
-		local t = {}
-		for s = 1, Hotbar.SLOT_COUNT do
-			local d = Hotbar.GetSlot(s)
-			local id = d and d.Id
-			local cf = type(id) == "string" and AC.Abilities[id]
-			if cf then
-				local p = PLAN[id] or plan(id, cf)
-				t[#t + 1] = ("%d: %s → %s%s / alc. %d / ΔY %.1f"):format(s, id, p.kind, p.gap and " (gap)" or "", math.floor(p.reach), p.vlim)
-			else t[#t + 1] = s .. ": vazio" end
-		end
-		note("Hotbar", table.concat(t, "\n"), 7, "info")
-	end })
-	BotTab:CreateButton({ Name = "Ver acertos por poder (servidor)", Icon = "info", Callback = function()
-		if K.tl.off then note("Acerto", "BridgeKet/Ability indisponível.", 4, "warning") return end
-		local l = {}
-		for id, s in K.tl.st do
-			local w = {}
-			for k, v in s.why do w[#w + 1] = k .. "=" .. v end
-			l[#l + 1] = ("%s: %d casts, %d hits, %d erros%s"):format(id, s.c, s.h, s.m, #w > 0 and (" [" .. table.concat(w, ", ") .. "]") or "")
-		end
-		table.sort(l)
-		note("Acerto (Rej: " .. K.tl.rej .. ")", #l > 0 and table.concat(l, "\n") or "Sem dados ainda.", 7, "info")
-	end })
-	BotTab:CreateButton({ Name = "Diagnóstico de mira e flanco", Icon = "crosshair", Callback = function()
-		note("Diagnóstico", ("Mira OK: %d | Reprovada: %d | Flancos: %d"):format(K.dg.aimOk, K.dg.aimBad, K.dg.flank), 5, "info")
-	end })
-
-	-- Aba Rivals (Auto Farm: Rivals 1v1 / Rivals 2v2 / Ranked)
+	-- Aba Rivals: um único botão (Farm Rivals) + modo. Fila, reentrada, pick, luta e saída do resultado são automáticos.
 	local RivalsTab = Win:CreateTab("Rivals", "target")
-	RivalsTab:CreateSection({ Text = "Status", Icon = "activity" })
-	K.RV.statusLbl = RivalsTab:CreateLabel({ Text = K.rivalsStatusText(), Icon = "info" })
-
-	RivalsTab:CreateSection({ Text = "Auto Farm Rivals", Icon = "sword" })
+	RivalsTab:CreateSection({ Text = "Farm Rivals", Icon = "sword" })
 	local MODE_LABEL = { ["1v1"] = "Rivals 1v1", ["2v2"] = "Rivals 2v2", ranked = "Ranked" }
 	RivalsTab:CreateDropdown({
-		Name = "Modo (escolha antes de ligar)",
+		Name = "Modo",
 		Icon = "user",
 		Options = { "Rivals 1v1", "Rivals 2v2", "Ranked" },
 		CurrentOption = { MODE_LABEL[K.rivalsNorm(S.RivalsMode)] },
@@ -3561,48 +3514,20 @@ local function buildUI()
 		Callback = function(o)
 			local v = type(o) == "table" and o[1] or o
 			if type(v) == "string" and v ~= "" then
-				S.RivalsMode = K.rivalsNorm(v) -- aceita também "1v1"/"2v2" salvos pela v11
+				S.RivalsMode = K.rivalsNorm(v)
 				K.RV.queueAt = 0
 			end
 		end,
 	})
-	tog(RivalsTab, "Auto Farm Rivals (ir ao Rivals, fila, lutar, repetir)", "play", "RivalsAuto", function(v)
+	tog(RivalsTab, "Farm Rivals", "play", "RivalsAuto", function(v)
 		K.RV.queueAt, K.RV.portalTries = 0, 0
 		if v then
-			-- preset de combate: usa Block, Dash e Skills junto do ataque, como pedido
-			for _, k in { "BotM1", "BotSkills", "BotAura", "BotDefense", "SmartDodge", "FinishKill", "Guard" } do
-				S[k] = true
-				if TG[k] then pcall(function() TG[k]:Set(true, true) end) end
-			end
-			if not K.RV.net then note("Rivals", "BridgeKet 'Duel' indisponível: o Auto Farm não consegue entrar na fila.", 5, "warning") end
+			if not K.RV.net then note("Rivals", "BridgeKet 'Duel' indisponível: o Farm não consegue entrar na fila.", 5, "warning") end
+		elseif not S.Bot then
+			botReset()
 		end
-	end)
-	tog(RivalsTab, "Ir direto ao Rivals ao ligar (portal / DuelAnywhere)", "play", "RivalsGoTo")
-	tog(RivalsTab, "Lutar automaticamente (só com a partida valendo)", "sword", "RivalsAutoFight")
-	tog(RivalsTab, "Completar slots vazios com favoritos (sem Vote/Ban)", "bolt", "RivalsAutoPrep")
-	sld(RivalsTab, "Preencher até X skills (máx. 3)", "list", "RivalsFillTo", 0, 3, 1, "")
-	tog(RivalsTab, "Auto Re-Entrar na Fila após terminar", "refresh", "RivalsAutoRequeue")
-	tog(RivalsTab, "Atacar inimigos sem Player (NPC de duelo)", "user", "RivalsNpc")
-	RivalsTab:CreateLabel({ Text = "Não vota mapa e não bane. Fora da partida (lobby, fila, contagem, Pick) o bot não ataca nem usa poder.", Icon = "shield" })
-
-	RivalsTab:CreateSection({ Text = "Controles Manuais", Icon = "sliders" })
-	RivalsTab:CreateButton({ Name = "Entrar / Sair da Fila agora", Icon = "play", Callback = function()
-		if not K.RV.net then note("Rivals", "BridgeKet 'Duel' indisponível.", 4, "warning") return end
-		local want, why = K.rivalsDesiredMode()
-		local queued = LP:GetAttribute("DuelQueued") == true
-		if not want and not queued then note("Rivals", why or "Modo indisponível.", 4, "warning") return end
-		local mode = queued and (LP:GetAttribute("RankedQueued") == true and "ranked" or (LP:GetAttribute("DuelTeamQueue") == true and "2v2" or "1v1")) or want
-		local res = K.rivalsInvoke("Queue", mode)
-		if type(res) == "table" and res.Error then note("Rivals", tostring(res.Error), 4, "warning") end
-	end })
-	RivalsTab:CreateButton({ Name = "Ver status atual do Rivals", Icon = "info", Callback = function()
-		note("Rivals Status", K.rivalsStatusText(), 5, "info")
-	end })
-	RivalsTab:CreateButton({ Name = "Diagnóstico de Time / Alvos (2v2)", Icon = "info", Callback = function() K.rivalsDiag() end })
-	RivalsTab:CreateButton({ Name = "Diagnóstico de Favoritos (chaves do Data)", Icon = "list", Callback = function() K.rivalsFavDiag() end })
-	RivalsTab:CreateButton({ Name = "Voltar ao Lobby principal", Icon = "refresh", Callback = function()
-		if K.RV.net then task.spawn(K.rivalsInvoke, "Leave") end
-	end })
+	end, false)
+	RivalsTab:CreateLabel({ Text = "Automático: vai ao Rivals, entra na fila do modo escolhido, completa skills com favoritos, luta (perfil defensivo: Block, esquiva e recuo com skills em cooldown) e reentra. Não vota mapa e não bane.", Icon = "shield" })
 
 	-- Aba Alvos
 	local TargetsTab = Win:CreateTab("Alvos", "user")
@@ -3661,13 +3586,6 @@ local function buildUI()
 	tog(EspTab, "Farm de Hits em grupo", "grid", "Group", function(v) if v then K.groupStart() else K.groupStop() end end, false)
 	sld(EspTab, "Raio de busca", "target", "GroupR", 10, 80, 1, " st")
 	sld(EspTab, "Mínimo de alvos", "user", "GroupMin", 1, 6, 1, "")
-	EspTab:CreateButton({ Name = "Diagnóstico do farm", Icon = "info", Callback = function()
-		local g, hv = K.G, K.hitsVal()
-		local gain = (hv and g.h0) and (hv - g.h0) or nil
-		note("Farm em Grupo", ("Golpes: %d | Previstos: %d | Hits reais: %s")
-			:format(g.sw, g.pred, gain and tostring(gain) or "indisponível"), 5, "info")
-	end })
-
 	-- Aba Avulso & Config
 	local SettingsTab = Win:CreateTab("Avulso & Config", "sliders")
 	SettingsTab:CreateSection({ Text = "Assistências Avulsas (sem Bot)", Icon = "bolt" })
@@ -3679,14 +3597,6 @@ local function buildUI()
 	tog(SettingsTab, "Auto Block (avulso)", "shield", "Block", nil, false)
 	tog(SettingsTab, "Auto Skills (avulso)", "flame", "Skills", nil, false)
 	tog(SettingsTab, "Dash sem cooldown (cliente)", "bolt", "NoDash", cfg)
-
-	SettingsTab:CreateSection({ Text = "Ajustes Avançados do Bot", Icon = "sliders" })
-	sld(SettingsTab, "Alcance de detecção de ameaça", "eye", "DetectR", 8, 40, 1, " st")
-	sld(SettingsTab, "Tempo segurando Block", "clock", "BlockHold", 0.2, 1.0, 0.04, " s")
-	tog(SettingsTab, "Detectar animações genéricas", "bolt", "Generic")
-	sld(SettingsTab, "Distância máxima de busca", "target", "Range", 80, 450, 10, " st")
-	sld(SettingsTab, "Distância para largar alvo", "target", "Leash", 40, 180, 5, " st")
-	sld(SettingsTab, "HP para recuar", "shield", "RetreatAt", 0, 40, 2, "%")
 
 	SettingsTab:CreateSection({ Text = "Ações Rápidas", Icon = "power" })
 	SettingsTab:CreateLabel({ Text = "Atalhos PC: B = Bot ON/OFF  •  RightShift = Minimizar", Icon = "info" })
@@ -3722,4 +3632,4 @@ G.AF_STOP = function()
 end
 cfg()
 K.instantApply(S.InstantSkills)
-note("AutoFight v12 Pro", "Auto Farm Rivals reescrito carregado!", 5, "success")
+note("AutoFight v13 Pro", "Interface simplificada carregada.", 5, "success")
