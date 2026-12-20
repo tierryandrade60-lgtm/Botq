@@ -1,4 +1,7 @@
---[[ AutoFight v13.1 Pro • AetherUI • Bot Focado em Kill, M1 & Skills
+--[[ AutoFight v13.2 Pro • AetherUI • Bot Focado em Kill, M1 & Skills
+Novidades da v13.2:
+ • Anti-Gojo em UM toggle; alvo Gojo protegido (Void em andamento) deixa de ser atacado; fuga de zonas com paredes/bordas; recuo com
+   escolha de direção (chão, parede, borda, zonas) e histerese; path com atalho entre waypoints e reação mais rápida no duelo.
 Novidades da v13.1:
  • Anti-queda (void/limbo): filtro final de movimento (inércia, strafe, recuo, knockback) + retorno ao último ponto seguro no ar.
  • Rivals: Block confiável (sem sorteio contra golpe verificado, postura de guarda ativa com skills em cooldown).
@@ -551,7 +554,7 @@ local function scan(r, maxd)
 						dashing = (now - ((K.enemyDash and K.enemyDash[m]) or -1e9)) <= 0.35,
 						hit = not rg and now >= (ragEnd[m] or -1e9) + K.GETUP
 							and (m:GetAttribute("Immune") ~= true or m:GetAttribute("Countering") == true)
-							and m:GetAttribute("Countering") ~= true }
+							and m:GetAttribute("Countering") ~= true and not K.gojoProtected(m) }
 				end
 			end
 		end
@@ -1034,7 +1037,7 @@ local function requestPath(from, to, now)
 				end
 			else
 				wps, wpI = {}, 1
-				pathFailUntil = os.clock() + 0.7
+				pathFailUntil = os.clock() + (K.isInDuelMatch() and 0.3 or 0.7)
 			end
 		end
 		pathBusy = false
@@ -1080,7 +1083,7 @@ local function steer(r, h, dest, now)
 		local need = math.abs(dest.Y - pos.Y) > 4.5 or blkCache or now < forceUntil
 		if need then holdUntil = now + 0.85 end
 		if need or now < holdUntil then
-			if #wps == 0 or (pathGoal and (pathGoal - dest).Magnitude > 8) or now - lastPathAt >= 0.35 then requestPath(pos, dest, now) end
+			if #wps == 0 or (pathGoal and (pathGoal - dest).Magnitude > (K.isInDuelMatch() and 5 or 8)) or now - lastPathAt >= (K.isInDuelMatch() and 0.22 or 0.35) then requestPath(pos, dest, now) end
 			local wp = wps[wpI]
 			while wp do
 				local near = flat(wp.Position - pos).Magnitude < 3.6
@@ -1094,6 +1097,17 @@ local function steer(r, h, dest, now)
 			if wp then
 				goal = wp.Position
 				usedPath = true
+				if wp.Action ~= Enum.PathWaypointAction.Jump then
+					local li = wpI
+					while li < #wps and li < wpI + 3 do
+						local nx = wps[li + 1]
+						if nx.Action == Enum.PathWaypointAction.Jump or math.abs(nx.Position.Y - pos.Y) > 2.5 or flat(nx.Position - pos).Magnitude > 16
+							or lineBlocked(pos + Vector3.new(0, 0.8, 0), nx.Position + Vector3.new(0, 0.8, 0))
+							or not groundAt(pos + flat(nx.Position - pos) * 0.5, 8) then break end
+						li += 1
+						goal = nx.Position
+					end
+				end
 				if wp.Action == Enum.PathWaypointAction.Jump and flat(wp.Position - pos).Magnitude < 7.5 and now >= castUntil then jumpNow(h, now) end
 			end
 		else wps = {} end
@@ -1271,7 +1285,7 @@ K.doDash = doDash
 -- em AC.Abilities (o código assume que contém "gojo" + void/blue/red; o botão "Diagnóstico Gojo" lista o que existe).
 K.EDGE = { MIN = 4.5, GAIN = 0.4, MAX = 14, HOLD = 0.18 }
 K.EG = { trig = 0, air = 0, falls = 0, falling = false, safeAt = 0, dir = nil, dirUntil = 0, lastMode = "-", lastGap = 0 }
-K.GJ = { zones = {}, hooked = {}, seen = 0, casts = 0, noData = 0, dashes = 0, escapeUntil = 0, last = "-" }
+K.GJ = { gojos = setmetatable({}, { __mode = "k" }), zones = {}, hooked = {}, seen = 0, casts = 0, noData = 0, dashes = 0, escapeUntil = 0, last = "-" }
 K.lastSafe = nil
 
 local function edgeThreat(pos, d, look, spd)
@@ -1390,11 +1404,42 @@ local function zoneEscape(z, pos, fb)
 	end
 	if away == Vector3.zero then away = fb end
 	if away == Vector3.zero then return Vector3.zero end
-	for _, deg in { 0, 28, -28, 56, -56, 90, -90 } do
+	local best, bestSc
+	for i, deg in { 0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180 } do
 		local nd = CFrame.Angles(0, math.rad(deg), 0):VectorToWorldSpace(away)
-		if groundAt(pos + nd * 6, 12) then return nd end
+		if groundAt(pos + nd * 6, 12)
+			and not lineBlocked(pos + Vector3.new(0, 0.7, 0), pos + nd * 7 + Vector3.new(0, 0.7, 0))
+			and not edgeThreat(pos, nd, 9, 20) then
+			local sc = nd:Dot(away) * 10 + (groundAt(pos + nd * 13, 14) and 2 or 0) - i * 0.05
+			if not bestSc or sc > bestSc then best, bestSc = nd, sc end
+		end
 	end
-	return Vector3.zero
+	return best or Vector3.zero
+end
+
+-- Recuo: escolhe a melhor direção para trás do alvo (chão à frente, sem parede, sem borda, longe de zonas Gojo), com histerese de 0.5 s
+-- para não oscilar. Retorna nil se não houver saída segura. Pesos são de ajuste, não calibrados.
+function K.retreatDir(pos, fwd, strafe, spd, now)
+	local R = B.retreat
+	if R and now < R.untilT and groundAt(pos + R.dir * 5, 12) then return R.dir end
+	local base = -fwd
+	if base == Vector3.zero then return nil end
+	local zs = K.gojoActive(now)
+	local best, bestSc
+	for _, deg in { 0, 25, -25, 50, -50, 80, -80, 115, -115, 150, -150 } do
+		local nd = CFrame.Angles(0, math.rad(deg), 0):VectorToWorldSpace(base)
+		if groundAt(pos + nd * 5, 12) and groundAt(pos + nd * 10, 14)
+			and not lineBlocked(pos + Vector3.new(0, 0.7, 0), pos + nd * 6 + Vector3.new(0, 0.7, 0))
+			and not edgeThreat(pos, nd, 12, spd) then
+			local sc = nd:Dot(base) * 10 - math.abs(deg) * 0.01 + ((deg * strafe > 0) and 0.8 or 0) + (groundAt(pos + nd * 16, 16) and 2 or 0)
+			for _, z in zs do
+				if zoneDist(z, pos + nd * 8) < zoneDist(z, pos) then sc -= 6 end
+			end
+			if not bestSc or sc > bestSc then best, bestSc = nd, sc end
+		end
+	end
+	if best then B.retreat = { dir = best, untilT = now + 0.5 } end
+	return best
 end
 
 -- Movimento: dentro da zona (+margem) foge; fora, não deixa o passo seguinte entrar nela.
@@ -1429,6 +1474,21 @@ function K.guardMove(h, r, cmv, now)
 end
 
 -- Dash de fuga e trava de skills/Block enquanto estiver dentro de uma zona. Retorna true se há zona perigosa em cima de mim.
+-- Gojo conhecido: já vi esse personagem conjurar uma habilidade Gojo (memória de 120 s).
+function K.isGojo(m)
+	local t = K.GJ.gojos[m]
+	return t ~= nil and os.clock() - t < 120
+end
+-- Alvo protegido: conjurador com Void em andamento (Startup + congelamento). ASSUNÇÃO: nesse intervalo ele não deve ser atacado;
+-- o atributo real de proteção não foi medido (o Diagnóstico Gojo imprime os atributos do alvo atual para confirmar).
+function K.gojoProtected(m)
+	if not S.GojoGuard then return false end
+	local now = os.clock()
+	for _, z in K.GJ.zones do
+		if z.kind == "Void" and z.owner == m and now < z.untilT then return true end
+	end
+	return false
+end
 function K.gojoStep(c, h, r, now)
 	local zs = K.gojoActive(now)
 	if #zs == 0 then return false end
@@ -1468,11 +1528,12 @@ function K.gojoOnCast(d, cf, st)
 	if not kind then return end
 	K.GJ.casts += 1
 	local now = os.clock()
+	K.GJ.gojos[d.Character] = now
 	local rad = type(cf) == "table" and type(cf.Radius) == "number" and cf.Radius or nil
 	if kind == "Void" then
 		local hrp = d.Character:FindFirstChild("HumanoidRootPart")
 		if not (rad and hrp) then K.GJ.noData += 1 return end
-		K.gojoZone("Void", { key = "Void:" .. tostring(d.Character), follow = d.Character, c = hrp.Position, r = rad, untilT = now + st + 0.25 })
+		K.gojoZone("Void", { key = "Void:" .. tostring(d.Character), follow = d.Character, owner = d.Character, c = hrp.Position, r = rad, untilT = now + st + 0.25 })
 	elseif kind == "Blue" and rad and typeof(d.Point) == "Vector3" then
 		local dur = st + nOr(cf.Ticks, 0) * nOr(cf.Every, 0) + 0.3
 		K.gojoZone("Blue", { key = "Blue:" .. tostring(d.Character), c = d.Point, r = math.max(rad, nOr(cf.BlastRadius, 0)), untilT = now + dur })
@@ -1485,6 +1546,14 @@ function K.gojoEffect(name, p)
 	local d, cf, now = p.Data, type(p.Config) == "table" and p.Config or {}, os.clock()
 	K.GJ.seen += 1
 	if d.Character ~= nil and d.Character == LP.Character then return end
+	if name == "GojoVoid" and p.Kind == "Stop" and typeof(d.Position) == "Vector3" then
+		local rad = tonumber(d.Radius) or nOr(cf.Radius, 0)
+		local fr = tonumber(d.Freeze) or nOr(cf.Freeze, 0)
+		if rad > 0 and fr > 0 then
+			K.gojoZone("Void", { key = "Void:" .. tostring(d.Character), owner = d.Character, c = d.Position, r = rad, untilT = now + fr + 0.3 })
+		end
+		return
+	end
 	if name == "GojoBlue" and p.Kind == "Orb" and typeof(d.Position) == "Vector3" then
 		local rad = math.max(tonumber(d.Radius) or nOr(cf.Radius, 0), nOr(cf.BlastRadius, 0))
 		local dur = tonumber(d.Time) or (nOr(cf.Ticks, 0) * nOr(cf.Every, 0))
@@ -1544,6 +1613,12 @@ function K.gojoDiag()
 	for _, l in lines do print("  " .. l) end
 	print(("[AF] Gojo: hooks Effect Blue=%s Red=%s Void=%s | efeitos vistos=%d | casts Gojo=%d | sem dados=%d | dashes=%d | zonas=%d | última=%s")
 		:format(tostring(G_.hooked.GojoBlue), tostring(G_.hooked.GojoRed), tostring(G_.hooked.GojoVoid), G_.seen, G_.casts, G_.noData, G_.dashes, #G_.zones, G_.last))
+	if Tg then
+		local a = {}
+		for k, v in Tg.m:GetAttributes() do a[#a + 1] = k .. "=" .. tostring(v) end
+		table.sort(a)
+		print(("[AF] Gojo: alvo atual %s | gojo=%s | protegido=%s | atributos: %s"):format(Tg.m.Name, tostring(K.isGojo(Tg.m)), tostring(K.gojoProtected(Tg.m)), table.concat(a, " ")))
+	end
 	note("Gojo", ("Ids candidatos: %d | hooks: %s | casts: %d | efeitos vistos: %d. Detalhes no console (F9)."):format(
 		#lines, tostring(G_.hooked.GojoBlue and G_.hooked.GojoRed), G_.casts, G_.seen), 7, "info")
 end
@@ -3108,7 +3183,7 @@ local function tick(c, h, r, now)
 	end
 
 	-- 0) Proteção anti-Gojo: o movimento de fuga fica em K.guardMove; aqui ficam o dash de fuga e a trava de skills/Block.
-	if bot and S.GojoGuard then K.gojoStep(c, h, r, now) end
+	local gojoEsc = bot and S.GojoGuard and K.gojoStep(c, h, r, now)
 
 	-- 1) Esquiva de emergência SOMENTE para golpes Unblockable verificados
 	if bot and S.BotDefense and S.SmartDodge and kind == "unblockable" and th and canDash and not (killMode and ehp <= 0.16 and hpP > 0.24) then
@@ -3134,7 +3209,7 @@ local function tick(c, h, r, now)
 	end
 
 	-- 2) PRIORIDADE MÁXIMA: Disparar Skills / Combos / Finalizadores ANTES de qualquer dash ou block!
-	if not dashDec and now >= blockUntil and now >= K.GJ.escapeUntil then
+	if not dashDec and now >= blockUntil and now >= K.GJ.escapeUntil and not (Tg and K.gojoProtected(Tg.m)) then
 		if bot then
 			if S.BotSkills then
 				casted = botCast(c, h, r, Tg, x, now)
@@ -3273,7 +3348,7 @@ local function tick(c, h, r, now)
 		end
 	end
 
-	if bot and (now < castUntil or K.RP) then wantPunch = false end
+	if bot and (now < castUntil or K.RP or gojoEsc or (Tg and K.gojoProtected(Tg.m))) then wantPunch = false end
 end
 
 ---------------------------------------------------------------- movimento natural & anti-buracos
@@ -3477,14 +3552,13 @@ local function botMove(dt)
 		and not (chain.m == e.m and chain.n >= 1 and now - chain.last <= 0.72)
 		and hp < ehp and now >= (K.buffUntil or 0)
 		and (now % K.KITE_PERIOD) < K.KITE_ON and allOnCd() then
-		local back = safeUnit(-fwd + right * organicStrafe * 0.55)
-		kite = back ~= Vector3.zero and groundAt(pos + back * 5, 12)
+		kite = K.retreatDir(pos, fwd, organicStrafe, flat(r.AssemblyLinearVelocity).Magnitude, now) ~= nil
 	end
 	local mv, mode, chasing = Vector3.zero, "Lutando", false
 	local chk = true
 	if kite or (hp <= S.RetreatAt / 100 and ehp > hp and fdist < 18) then
 		mode = "Recuando"
-		mv = safeUnit(-fwd + right * organicStrafe * 0.55)
+		mv = K.retreatDir(pos, fwd, organicStrafe, flat(r.AssemblyLinearVelocity).Magnitude, now) or safeUnit(-fwd + right * organicStrafe * 0.55)
 	elseif K.RP and K.RP.W and not vert then
 		mode = "Esperando pouso"
 		local W = K.RP.W
@@ -3695,6 +3769,7 @@ function botReset()
 	K.RP, K.blockMinUntil, K.landPt, K.landFor, K.lastBotDashAt = nil, 0, nil, nil, 0
 	K.lastSafe, K.EG.dir, K.EG.dirUntil, K.EG.falling, K.GJ.escapeUntil = nil, nil, 0, false, 0
 	table.clear(K.GJ.zones)
+	B.retreat = nil
 	K.mySwingAt, K.m1CdUntil, K.blockLockUntil, K.wasSwinging = 0, 0, 0, false
 	table.clear(K.recast)
 	resetPath()
@@ -4113,13 +4188,9 @@ local function buildUI()
 	end
 
 	TargetsTab:CreateSection({ Text = "Proteção Anti-Gojo", Icon = "shield" })
-	tog(TargetsTab, "Proteção Anti-Gojo (Bot / Farm Rivals)", "shield", "GojoGuard")
-	tog(TargetsTab, "Void: sair do raio antes do Stop", "close", "GojoVoid")
-	tog(TargetsTab, "Blue: fugir do orbe de puxão", "target", "GojoBlue")
-	tog(TargetsTab, "Red: sair da trajetória e da explosão", "flame", "GojoRed")
-	sld(TargetsTab, "Margem de segurança da zona", "grid", "GojoMargin", 1, 12, 1, " st")
+	tog(TargetsTab, "Proteção Anti-Gojo", "shield", "GojoGuard")
 	TargetsTab:CreateButton({ Name = "Diagnóstico Gojo (ids, hooks, zonas)", Icon = "info", Callback = K.gojoDiag })
-	TargetsTab:CreateLabel({ Text = "Só age com o Bot/Farm ligado. Raios e tempos vêm do AbilityConfig do jogo; o Id das habilidades Gojo e a distância real de congelamento do servidor não foram medidos (use o diagnóstico).", Icon = "info" })
+	TargetsTab:CreateLabel({ Text = "Com Bot/Farm ligado: foge do Void/Blue/Red e não ataca o Gojo enquanto o Void dele está ativo. Id das habilidades e distância real de congelamento não foram medidos (use o diagnóstico).", Icon = "info" })
 
 	TargetsTab:CreateSection({ Text = "Hitbox Expander (Hurtbox)", Icon = "target" })
 	tog(TargetsTab, "Hitbox Expander", "target", "Hitbox", function(v) if not v then K.hbRestoreAll() end end, false)
