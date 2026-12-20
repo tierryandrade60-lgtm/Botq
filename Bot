@@ -125,6 +125,8 @@ local S = {
 	GroundCastOnly = true, QuickBtn = true, InstantSkills = false,
 	RivalsAuto = false, RivalsMode = "1v1", RivalsAutoFight = true, RivalsAutoPrep = true, RivalsAutoRequeue = true,
 	RivalsGoTo = true, RivalsNpc = true, RivalsFillTo = 3,
+	-- Aba Teste
+	VortexUnblock = true, AntiStun = false,
 }
 local botReset -- declarado aqui: o Heartbeat (mais abaixo) o chama antes da definição real
 local K = {}
@@ -1911,7 +1913,12 @@ function K.bindBridge()
 			if type(d) == "table" and typeof(d.Character) == "Instance" and d.Character ~= LP.Character and type(d.Id) == "string" then
 				local cf = AC.Abilities[d.Id]
 				local st = K.stOf(d.Id, cf)
-				local unb = cf ~= nil and (cf.Break ~= nil or nOr(cf.BlockPush, 0) >= 45 or cf.GrabDamage ~= nil or cf.Freeze ~= nil or cf.Hold ~= nil or cf.Ice ~= nil or cf.Fear ~= nil or cf.Silence ~= nil)
+				-- NÃO MEDIDO em jogo: cf.PullSpeed ~= nil pega qualquer habilidade do tipo "vórtice" (puxão físico contínuo,
+				-- ex.: Tornado PullSpeed=22, Implosion PullSpeed=26). Confirmado só para Tornado, pelo relato de que Block não
+				-- impede o puxão. Se alguma outra ability com PullSpeed bloquear normalmente, desligue S.VortexUnblock.
+				local unb = cf ~= nil and (cf.Break ~= nil or nOr(cf.BlockPush, 0) >= 45 or cf.GrabDamage ~= nil or cf.Freeze ~= nil
+					or cf.Hold ~= nil or cf.Ice ~= nil or cf.Fear ~= nil or cf.Silence ~= nil
+					or (S.VortexUnblock and nOr(cf.PullSpeed, 0) > 0))
 				local rad = math.max(nOr(cf and cf.Radius, 0), nOr(cf and cf.BlastRadius, 0), nOr(cf and cf.BurstRadius, 0), nOr(cf and cf.Width, 0) * 0.5, 6)
 				local rng = math.max(nOr(cf and cf.Range, 0), nOr(cf and cf.Distance, 0), nOr(cf and cf.Reach, 0) + nOr(cf and cf.Lunge, 0), nOr(cf and cf.Ahead, 0) + rad, rad, 18)
 				K.casts[d.Character] = { id = d.Id, dir = typeof(d.Dir) == "Vector3" and d.Dir or nil,
@@ -3299,6 +3306,13 @@ conn(RS.Heartbeat, function(dt)
 	if K.RV.wasBot and not botNow then botReset() end
 	K.RV.wasBot = botNow
 	if not c then setPunch(false) setBlock(false) autoRot, entered = false, false return end
+	-- Anti-Stun (aba Teste): só reescreve o WalkSpeed do SEU humanoid por cima do que o CombatController
+	-- aplica quando Stunned=true (CombatConfig.Stun.WalkSpeed=0). Não mexe no atributo Stunned, não mexe em
+	-- outros jogadores, e não foi testado contra um travamento de movimento feito puramente no servidor
+	-- (ex.: física/CFrame remoto) — status real só dá pra confirmar levando um stun em jogo.
+	if S.AntiStun and h and c:GetAttribute("Stunned") == true then
+		pcall(function() h.WalkSpeed = K.WALK end)
+	end
 	if S.StateESP or botNow then K.sweep(now) K.track(now) end
 	K.tlSweep(now)
 	acc += dt
@@ -3628,6 +3642,42 @@ local function buildUI()
 	end })
 	SettingsTab:CreateButton({ Name = "Descarregar script", Icon = "trash", Callback = function()
 		if G.AF_STOP then G.AF_STOP() end
+	end })
+
+	-- Aba Teste: experimentos pontuais, sempre self-only (seu personagem), nunca mexe em outro jogador.
+	local TestTab = Win:CreateTab("Teste", "flask")
+	TestTab:CreateSection({ Text = "Anti-CC (você)", Icon = "shield" })
+	tog(TestTab, "Anti-Stun (reseta seu WalkSpeed enquanto Stunned)", "shield", "AntiStun")
+	TestTab:CreateLabel({ Text = "Só reescreve seu WalkSpeed local todo frame. Não remove o atributo Stunned nem qualquer travamento aplicado puramente pelo servidor. Teste levando um stun real para confirmar.", Icon = "info" })
+	tog(TestTab, "Tratar vórtices (Tornado/Implosion) como Unblockable", "wind", "VortexUnblock")
+	TestTab:CreateLabel({ Text = "Faz o SmartDodge (Alvos > Esquiva Inteligente) esquivar de puxões com Block ligado. Confirmado em jogo só para Tornado; outras skills com PullSpeed são heurística.", Icon = "info" })
+
+	TestTab:CreateSection({ Text = "Atributos (diagnóstico)", Icon = "list" })
+	local ATTR_LIST = { "Stunned", "Ragdolled", "Blocking", "Frozen", "Iced", "Encased", "Silenced", "Immune", "Countering" }
+	local attrLabel = TestTab:CreateLabel({ Text = "Atributos: (aguardando personagem)", Icon = "eye" })
+	local function readAttrs()
+		local c = LP.Character
+		if not c then return "Atributos: (sem Character)" end
+		local parts = {}
+		for _, a in ATTR_LIST do
+			local v = c:GetAttribute(a)
+			if v ~= nil then parts[#parts + 1] = a .. "=" .. tostring(v) end
+		end
+		return #parts > 0 and ("Atributos ativos: " .. table.concat(parts, ", ")) or "Atributos ativos: nenhum"
+	end
+	conn(RS.Heartbeat, function()
+		if attrLabel and attrLabel.SetText then pcall(attrLabel.SetText, attrLabel, readAttrs()) end
+	end)
+	TestTab:CreateButton({ Name = "Atualizar leitura de atributos", Icon = "refresh", Callback = function()
+		if attrLabel and attrLabel.SetText then pcall(attrLabel.SetText, attrLabel, readAttrs()) end
+	end })
+	TestTab:CreateButton({ Name = "Limpar Stunned/Ragdolled/Frozen/Iced/Encased/Silenced (você)", Icon = "trash", Callback = function()
+		local c = LP.Character
+		if not c then return end
+		for _, a in { "Stunned", "Ragdolled", "Frozen", "Iced", "Encased", "Silenced" } do
+			pcall(function() c:SetAttribute(a, false) end)
+		end
+		note("Teste", "Tentei limpar os atributos de CC. Se o servidor for autoritativo neles, voltam sozinhos no próximo tick dele.", 5, "info")
 	end })
 end
 
