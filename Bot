@@ -43,7 +43,12 @@ end
 local AETHER_URL = "https://raw.githubusercontent.com/tierryandrade60-lgtm/AetherUI.lua./refs/heads/main/AetherUI.lua"
 local AetherUI, uiLoadErr
 do
-	local okG, src = pcall(function() return game:HttpGet(AETHER_URL) end)
+	-- Cache-buster: o raw do GitHub (e alguns executores) devolvem cópia antiga; query única + HttpGet(url, true) forçam a versão atual.
+	local bust = AETHER_URL .. "?v=" .. tostring(os.time()) .. tostring(math.random(1000, 9999))
+	local okG, src = pcall(function() return game:HttpGet(bust, true) end)
+	if not (okG and type(src) == "string" and #src > 500) then
+		okG, src = pcall(function() return game:HttpGet(AETHER_URL) end)
+	end
 	if okG and type(src) == "string" and #src > 500 then
 		local okL, fn = pcall(loadstring, src)
 		if okL and type(fn) == "function" then
@@ -3633,4 +3638,3 @@ end
 cfg()
 K.instantApply(S.InstantSkills)
 note("AutoFight v13 Pro", "Interface simplificada carregada.", 5, "success")
-2
