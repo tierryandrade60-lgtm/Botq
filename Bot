@@ -709,10 +709,11 @@ K.STYLE = {
 	Equilibrado = { scale = 1.3, stanceOn = 0.45, stanceOff = 0.8 },
 	Defensivo = { scale = 2.4, stanceOn = 0.9, stanceOff = 0.3, hold = 0.45 },
 	-- Perfil fixo do Farm Rivals (equilibrado/defensivo). Valores de ajuste, não calibrados no jogo.
-	Rivals = { scale = 1.8, stanceOn = 0.6, stanceOff = 0.5, hold = 0.35 },
+	Rivals = { scale = 1.5 },
 }
--- Recuo do Farm Rivals: com todas as skills em cooldown, recua KITE_ON s a cada KITE_PERIOD s (valores de ajuste).
-K.KITE_PERIOD, K.KITE_ON = 2.4, 0.9
+-- Recuo do Farm Rivals: com todas as skills em cooldown, vida menor que a do alvo e sem buff recente, recua KITE_ON s a cada KITE_PERIOD s (valores de ajuste).
+K.KITE_PERIOD, K.KITE_ON = 2.6, 0.7
+K.BUFF_HOLD = 8 -- s sem recuar após castar um buff (duração real do buff não medida)
 -- Contra alvo com Block na frente, skill sem quebra-block espera o flanco; após tantos segundos presa, libera (alcance >= 14).
 K.BLOCK_PATIENCE = 4
 
@@ -1383,6 +1384,7 @@ local function useId(id, cf, p, r, T, now)
 		lastCast = id
 		K.lastCastDist = T and T.d or 16
 		K.lastCastAt = now
+		if p.kind == "buff" then K.buffUntil = now + K.BUFF_HOLD end
 		if p.kind == "attack" then K.tlCast(id, T, now, K.stOf(id, cf) + ((p.speed and T) and T.d / p.speed or 0) + p.del) end
 		castUntil = now + math.min(K.stOf(id, cf) + 0.08 + math.min(nOr(p.sustain, 0), 1.0), 1.25)
 		return true
@@ -2094,6 +2096,7 @@ function K.bindBridge()
 			K.RV.phase, K.RV.phaseAt, K.RV.resultAt = "Result", now, now
 			K.rivalsClearTeam()
 			K.RV.matches += 1
+			K.RV.lastWon = type(d) == "table" and d.Won == true
 			if type(d) == "table" and not d.Draw then
 				if d.Won then K.RV.wins += 1 else K.RV.losses += 1 end
 			end
@@ -2324,8 +2327,20 @@ function K.rivalsLobbyUi()
 	local lb = dg and dg:FindFirstChild("Lobby")
 	return lb ~= nil and lb:IsA("GuiObject") and lb.Visible == true
 end
+-- Saída rápida após o fim da partida: derrota sai em ~3 s; vitória espera mais (tela de resultado / minigame do hype pack,
+-- que ainda não é automatizado). "Leave" é o mesmo remoto do botão "Back to lobby". Tempos de ajuste, não medidos.
+K.LEAVE_LOSS, K.LEAVE_WIN = 3, 12
+function K.rivalsLeaveWatch(rv, now)
+	if rv.phase ~= "Result" then return end
+	local wait = rv.lastWon and K.LEAVE_WIN or K.LEAVE_LOSS
+	if (now - rv.resultAt) > wait and (now - (rv.leaveAt or -1e9)) > 6 then
+		rv.leaveAt = now
+		task.spawn(K.rivalsInvoke, "Leave")
+	end
+end
 function K.rivalsStep(c, now)
 	local rv = K.RV
+	local queued0 = LP:GetAttribute("DuelQueued") == true
 	rv.travelTo = nil
 	if not (S.RivalsAuto and rv.net) then return end
 	if K.isInDuelMatch() then
@@ -2337,14 +2352,13 @@ function K.rivalsStep(c, now)
 				rv.pickBusy = false
 			end)
 		end
-		-- Preso na tela de resultado: sai pelo mesmo "Leave" do antigo botão manual (comportamento não verificado no jogo).
-		if rv.phase == "Result" and (now - rv.resultAt) > 12 and (now - (rv.leaveAt or -1e9)) > 10 then
-			rv.leaveAt = now
-			task.spawn(K.rivalsInvoke, "Leave")
-		end
+		K.rivalsLeaveWatch(rv, now)
 		return
 	end
 	if rv.phase == "Result" and (now - rv.resultAt) < 1.8 then return end
+	if not queued0 and (WS:GetAttribute("RivalsMatchServer") == true or rv.phase == "Result") and LP:GetAttribute("InDuels") ~= true then
+		K.rivalsLeaveWatch(rv, now)
+	end
 	if not c or LP:GetAttribute("DuelPadCount") ~= nil then return end
 	if not S.RivalsAutoRequeue and rv.matches > 0 and rv.phase == "Result" then return end
 	local queued = LP:GetAttribute("DuelQueued") == true
@@ -3149,6 +3163,7 @@ local function botMove(dt)
 	if S.RivalsAuto and K.isInDuelMatch() and not vert and not casting and fdist < 12 and ehp > 0.38 and e.hit
 		and e.m:GetAttribute("Stunned") ~= true and e.m:GetAttribute("Ragdolled") ~= true
 		and not (chain.m == e.m and chain.n >= 1 and now - chain.last <= 0.72)
+		and hp < ehp and now >= (K.buffUntil or 0)
 		and (now % K.KITE_PERIOD) < K.KITE_ON and allOnCd() then
 		local back = safeUnit(-fwd + right * organicStrafe * 0.55)
 		kite = back ~= Vector3.zero and groundAt(pos + back * 5, 12)
