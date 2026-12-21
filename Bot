@@ -1,31 +1,7 @@
---[[ AutoFight v13.2 Pro • AetherUI • Bot Focado em Kill, M1 & Skills
-Novidades da v13.2:
- • Anti-Gojo em UM toggle; alvo Gojo protegido (Void em andamento) deixa de ser atacado; fuga de zonas com paredes/bordas; recuo com
-   escolha de direção (chão, parede, borda, zonas) e histerese; path com atalho entre waypoints e reação mais rápida no duelo.
-Novidades da v13.1:
- • Anti-queda (void/limbo): filtro final de movimento (inércia, strafe, recuo, knockback) + retorno ao último ponto seguro no ar.
- • Rivals: Block confiável (sem sorteio contra golpe verificado, postura de guarda ativa com skills em cooldown).
- • Aba Alvos: categoria "Proteção Anti-Gojo" (Void: sair do raio antes do Stop; Blue: fugir do orbe; Red: sair da trajetória/explosão).
-Novidades da v13 (interface simplificada):
- • Aba Bot: só liga/desliga, estilo e botão flutuante. M1, skills, quebra-block, finalização, defesa e parkour ficam integrados e fixos.
- • Aba Rivals: um único botão "Farm Rivals" + escolha de modo (1v1 / 2v2 / Ranked). Fila, reentrada, pick de skills, luta e saída da tela de resultado são automáticos.
- • No Rivals o bot usa um perfil próprio (equilibrado/defensivo, não configurável): Block, esquiva e recuo enquanto as skills estão em cooldown.
-Novidades da v12 (Rivals Auto Farm reescrito):
- • Auto Farm Rivals: ao ligar, vai ao Rivals (DuelAnywhere ou portal LobbyPortal), entra na fila do modo escolhido (Rivals 1v1 / 2v2 / Ranked) e re-entra após cada partida.
- • Não vota mapa e não bane nada. Na fase Pick, se algum slot ficou sem skill (ex.: ban), completa com FAVORITOS sem mexer nas já equipadas e confirma Ready pela própria UI.
- • Fora da partida (lobby/fila/contagem/Vote/Ban/Pick) não ataca nem usa poderes; só luta com a partida valendo.
- • 2v2: inimigos sem Player (NPC/bots de duelo) agora são alvos válidos; teammate heurístico se auto-desliga se o bot ficar sem alvo.
- • Corrigido: botReset era chamado antes de existir (nil) no Heartbeat; isso quebrava o loop fora de partida.
-Novidades da v11:
- • Prioridade Real de Pro-Player (Kill > Skills > M1 > Defesa Tática): elimina o spam de dash/esquiva/escudo. O bot entra na distância exata do M1 (3.2 st), encaixa combos completos (#1-#4 + Finisher) e dispara skills continuamente sem auto-sabotagem.
- • Precisão de Skills & Mira Corrigida: MouseAim não reprova mais previsões de movimento (aimOk inteligente), Ground-Lock tolera desníveis pequenos sem desperdiçar skills no ar, projéteis rápidos (>=85) disparam mesmo em corrida e combos no Stun fluem naturalmente.
- • Tudo Integrado no Bot + AetherUI Renovada: Auto M1, Kill Aura, Skills, Quebra-Block, Modo Finalização (<=38% HP), Defesa Tática e Parkour anti-buracos unificados na aba Bot Pro com seletor de Estilo (Matador / Equilibrado / Defensivo).
-Módulos usados: CombatController, AbilityController, MovementController, CombatConfig, CombatShared, AbilityConfig, HotbarAPI, BridgeKet. ]]
-
+-- AutoFight v13.2 Pro
 local G = (getgenv and getgenv()) or _G
 if G.AF_STOP then pcall(G.AF_STOP) end
 if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
-
 local Players, RS, UIS, RepS, WS, PFS = game:GetService("Players"), game:GetService("RunService"),
 	game:GetService("UserInputService"), game:GetService("ReplicatedStorage"), game:GetService("Workspace"),
 	game:GetService("PathfindingService")
@@ -33,7 +9,6 @@ local LP = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local conns, cleanups = {}, {}
 local function conn(sig, fn) local c = sig:Connect(fn) conns[#conns + 1] = c return c end
 local function onStop(fn) cleanups[#cleanups + 1] = fn end
-
 local function safeUiParent()
 	if type(gethui) == "function" then
 		local ok, h = pcall(gethui)
@@ -41,16 +16,12 @@ local function safeUiParent()
 	end
 	return LP:WaitForChild("PlayerGui")
 end
-
 local function sysNote(t, c)
 	pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = t, Text = c, Duration = 6 }) end)
 end
-
----------------------------------------------------------------- AetherUI (loadstring)
 local AETHER_URL = "https://raw.githubusercontent.com/tierryandrade60-lgtm/AetherUI.lua./refs/heads/main/AetherUI.lua"
 local AetherUI, uiLoadErr
 do
-	-- Cache-buster: o raw do GitHub (e alguns executores) devolvem cópia antiga; query única + HttpGet(url, true) forçam a versão atual.
 	local bust = AETHER_URL .. "?v=" .. tostring(os.time()) .. tostring(math.random(1000, 9999))
 	local okG, src = pcall(function() return game:HttpGet(bust, true) end)
 	if not (okG and type(src) == "string" and #src > 500) then
@@ -72,7 +43,6 @@ do
 		uiLoadErr = tostring(src)
 	end
 end
-
 local function note(t, c, dur, kind)
 	if AetherUI and type(AetherUI.Notify) == "function" then
 		local ok = pcall(function()
@@ -87,14 +57,11 @@ local function note(t, c, dur, kind)
 	end
 	sysNote(t, c)
 end
-
 if not AetherUI then
 	sysNote("AutoFight", "Falha ao carregar AetherUI: " .. tostring(uiLoadErr))
 	warn("[AF] AetherUI falhou:", uiLoadErr)
 	return
 end
-
----------------------------------------------------------------- módulos do jogo
 local function req(p)
 	local o = RepS
 	for n in p:gmatch("[^%.]+") do o = o and (o:FindFirstChild(n) or o:WaitForChild(n, 8)) end
@@ -109,8 +76,6 @@ if not (Combat and Ability and CC and AC and Shared and Hotbar) then
 	note("AutoFight", "Módulos do jogo não encontrados. Veja o console (F9).", 6, "error")
 	return warn("[AF] módulo ausente:", Combat ~= nil, Ability ~= nil, CC ~= nil, AC ~= nil, Shared ~= nil, Hotbar ~= nil)
 end
-
----------------------------------------------------------------- estado
 local S = {
 	M1 = false, M1Near = true, M1Mul = 100, NoDash = false,
 	Aura = false, AuraR = 9, AuraFace = true,
@@ -124,7 +89,6 @@ local S = {
 	DashGap = 18, BlockReady = 15, BlockAllCd = 38,
 	TP = true, TN = true, Friends = true, Chosen = {}, Ignored = {}, Focus = {},
 	StateESP = false, EspR = 120,
-	Group = false, GroupR = 45, GroupMin = 2,
 	Guard = true, PwrSafe = true, AimCheck = true, StunFit = true, RagTime = false,
 	SmartDodge = true, PostRagChase = true, MultiPunish = true,
 	BreakBlock = true, SmartRecast = true, RingOut = true,
@@ -148,10 +112,6 @@ local function cfg()
 	if not ok or math.abs(CC.M1.Cooldown - O.m1 * k) > 1e-6 then note("Config protegida", "Não consegui alterar CombatConfig.", 4, "warning") end
 end
 onStop(function() pcall(function() CC.M1.Cooldown, CC.M1.FinisherCooldown, CC.Dash.Front.Cooldown, CC.Dash.Side.Cooldown = O.m1, O.m1f, O.df, O.ds end) end)
-
--- Skills instantâneas (somente cliente). O Startup ORIGINAL de cada habilidade fica em K.st0 e é o único valor que a
--- lógica do bot lê (janela de cast, detecção de cast inimigo, stunFit). AC.Abilities[id].Startup é zerado só enquanto
--- o toggle estiver ligado e restaurado ao desligar/descarregar. O servidor tem a sua própria cópia do config.
 K.st0, K.INSTANT_ST, K.instantOn = {}, 0, false
 for id, cf in AC.Abilities do
 	if type(cf) == "table" and type(cf.Startup) == "number" then K.st0[id] = cf.Startup end
@@ -179,8 +139,6 @@ function K.instantApply(on)
 	end
 end
 onStop(function() K.instantApply(false) end)
-
----------------------------------------------------------------- utilidades
 local function flat(v) return Vector3.new(v.X, 0, v.Z) end
 local function safeUnit(v, fb) if v.Magnitude > 0.05 then return v.Unit end return fb or Vector3.zero end
 local function me()
@@ -221,7 +179,6 @@ local function aimCam(pos)
 	local rot = CFrame.fromAxisAngle(ax.Unit, math.acos(math.clamp(a:Dot(b), -1, 1)))
 	cam.CFrame = CFrame.new(o) * rot * (CFrame.new(-o) * cam.CFrame)
 end
-
 local ctrl, ov
 do
 	local ok, c = pcall(function() return require(LP:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule", 10)):GetControls() end)
@@ -233,8 +190,6 @@ do
 	end
 end
 if not ctrl then note("Aviso", "GetControls indisponível: dashes automáticos desativados.", 4, "warning") end
-
----------------------------------------------------------------- valores do jogo
 local function nOr(v, d) return type(v) == "number" and v or d end
 K.DASH_DIST = nOr(CC.Dash.Front.Distance, 22)
 K.DASH_SIDE = nOr(CC.Dash.Side.Distance, 16)
@@ -276,8 +231,6 @@ K.COMBO_N, K.COMBO_RESET = nOr(M1C.Combo, 4), nOr(M1C.ComboReset, 1.1)
 K.JUMP_MAX = nOr(CC.JumpHeight, 7.2) - 0.7
 K.BB_R, K.BB_H = nOr(CC.BodyBlock and CC.BodyBlock.Radius, 2.4), nOr(CC.BodyBlock and CC.BodyBlock.Height, 4.5)
 K.VERT_IN, K.VERT_OUT = math.max(K.M1_HALFH + 0.4, K.BB_H + 0.2), K.M1_HALFH - 0.6
-K.BOX_PAD = 0.5
-
 K.LOBBY_POS = Vector3.new(103.21614837646484, 702.91015625, -12304.90625)
 K.PVP_POS = Vector3.new(98.5, 710.4000244140625, -12342.099609375)
 K.LOBBY_R, K.LOBBY_MAXY, K.PVP_ARRIVE = 42, 706.0, 8
@@ -286,8 +239,6 @@ local function isInsideLobby(pos)
 	local d2 = (flat(pos) - flat(K.LOBBY_POS)).Magnitude
 	return d3 <= K.LOBBY_R or (d2 <= K.LOBBY_R + 8 and pos.Y <= K.LOBBY_MAXY)
 end
-
----------------------------------------------------------------- alvos
 local Hums, fr = {}, {}
 for _, d in WS:GetDescendants() do if d:IsA("Humanoid") then Hums[d] = true end end
 conn(WS.DescendantAdded, function(d) if d:IsA("Humanoid") then Hums[d] = true end end)
@@ -295,7 +246,6 @@ conn(WS.DescendantRemoving, function(d) if d:IsA("Humanoid") then Hums[d] = nil 
 local function chkF(p) task.spawn(function() local ok, v = pcall(LP.IsFriendsWith, LP, p.UserId) fr[p] = ok and v end) end
 for _, p in Players:GetPlayers() do if p ~= LP then chkF(p) end end
 conn(Players.PlayerAdded, chkF)
-
 local npcOk = setmetatable({}, { __mode = "k" })
 local function isNpc(m)
 	if npcOk[m] then return true end
@@ -312,8 +262,6 @@ local function allowedP(p)
 	if next(S.Chosen) ~= nil then return S.Chosen[lbl(p)] == true or S.Chosen[p.Name] == true end
 	return true
 end
-
----------------------------------------------------------------- Rivals (Detecção, Time 2v2 obrigatório & Auto Farm)
 K.RV = {
 	net = nil, phase = "Idle", phaseAt = 0, actAt = 0, queueAt = 0, resultAt = 0, uiAt = 0,
 	statusStr = "", wasBot = false, mateId = nil, mateModel = nil,
@@ -323,8 +271,6 @@ K.RV = {
 	foeModels = {}, relax = false, roundKeys = "-", travelTo = nil, travelNote = "", portalTries = 0, queueErr = nil,
 	favNoteAt = -1e9, pickBusy = false,
 }
--- NÃO MEDIDO: raio (studs) ao redor do atributo Center da arena em que um modelo sem Player conta como lutador do duelo.
--- Ajuste se o diagnóstico mostrar NPCs de duelo fora desse raio. Origem: estimativa (RivalsMapFX usa 170/260/450 para outras coisas).
 K.DUEL_NPC_R = 260
 function K.optReq(p)
 	local o = RepS
@@ -337,16 +283,6 @@ function K.isInDuelMatch()
 	local d = LP:GetAttribute("Duel")
 	return d ~= nil and d ~= false
 end
-function K.isRivalsMap()
-	if K.isInDuelMatch() or LP:GetAttribute("InDuels") == true or LP:GetAttribute("DuelQueued") == true then return true end
-	local g = WS:FindFirstChild("Game")
-	local mp = g and g:FindFirstChild("Map")
-	if mp and mp:FindFirstChild("Duels") ~= nil and mp:FindFirstChild("LobbyBlockout") == nil then return true end
-	local pg = LP:FindFirstChild("PlayerGui")
-	local dg = pg and pg:FindFirstChild("Duel")
-	local lb = dg and dg:FindFirstChild("Lobby")
-	return lb ~= nil and lb:IsA("GuiObject") and lb.Visible == true
-end
 function K.rivalsClearTeam()
 	K.RV.mateId, K.RV.mateModel = nil, nil
 	table.clear(K.RV.teamIds)
@@ -355,7 +291,6 @@ function K.rivalsClearTeam()
 	K.RV.rosterIgnored = nil
 	K.RV.relax = false
 end
--- Arena (Workspace.Game.Map.Duels.Arenas.*) mais próxima de pos, pelo atributo Center (usado também em RivalsMapFX).
 K.arAt, K.arVal = 0, nil
 function K.nearestArena(pos)
 	local now = os.clock()
@@ -376,7 +311,6 @@ function K.nearestArena(pos)
 	end
 	return K.arVal
 end
--- Modelo sem Player (NPC/bot de duelo) que conta como lutador: dado pelo evento Round, ou marcado com atributo Duel*, ou dentro da arena.
 function K.isDuelNpc(m, hr, myRoot)
 	if not S.RivalsNpc or not K.isInDuelMatch() then return false end
 	if K.RV.foeModels[m] then return true end
@@ -387,10 +321,7 @@ function K.isDuelNpc(m, hr, myRoot)
 	if sc and m:IsDescendantOf(sc) then return false end
 	return (hr.Position - ar.center).Magnitude <= K.DUEL_NPC_R
 end
--- Team Check 2v2 OBRIGATÓRIO (sem toggle — sempre ativo)
 K.tdAt, K.tdVal = 0, false
--- A regra de Team do Roblox só vale numa partida se os participantes realmente estiverem em times diferentes;
--- se todos dividem o mesmo Team, ela marcaria os inimigos como aliados e o bot ficaria sem alvos.
 function K.teamsDiffer()
 	local now = os.clock()
 	if now - K.tdAt < 1 then return K.tdVal end
@@ -401,7 +332,6 @@ function K.teamsDiffer()
 	end
 	return K.tdVal
 end
--- Motivo pelo qual m é do meu time (nil = não é aliado). Ordem: dados explícitos do jogo, depois DuelTeam, depois heurísticas.
 function K.teamReason(m, p)
 	if not m then return nil end
 	if m:FindFirstChild("RivalsMate") ~= nil then return "RivalsMate" end
@@ -414,7 +344,6 @@ function K.teamReason(m, p)
 		if rv.mateId and p.UserId == rv.mateId then return "MateId" end
 		if rv.teamIds[p.UserId] then return "TeamIds" end
 	end
-	-- DuelTeam, quando existe nos dois lados, é autoritativo: igual = aliado, diferente = inimigo.
 	local myCh = LP.Character
 	local myDt = LP:GetAttribute("DuelTeam")
 	if myDt == nil and myCh then myDt = myCh:GetAttribute("DuelTeam") end
@@ -422,7 +351,6 @@ function K.teamReason(m, p)
 	if theirDt == nil then theirDt = m:GetAttribute("DuelTeam") end
 	if myDt ~= nil and theirDt ~= nil then return myDt == theirDt and "DuelTeam" or nil end
 	local inDuel = K.isInDuelMatch()
-	-- relax: o bot ficou sem alvo com a partida valendo; só dados explícitos (acima) definem aliado, sem heurística de Team/Highlight.
 	if K.RV.relax and inDuel then return nil end
 	if p and LP.Team ~= nil and p.Team == LP.Team and ((inDuel and K.teamsDiffer()) or (not inDuel and not LP.Neutral)) then return "Team" end
 	for _, ch in m:GetChildren() do
@@ -460,13 +388,10 @@ function K.rivalsCombatReady(c)
 	end
 	return not K.rivalsUiBusy()
 end
--- Com Auto Farm ligado o bot SÓ age dentro da partida (nada de atacar/usar poder no lobby, fila ou viagem).
 function K.botActive()
 	if S.RivalsAuto then return S.RivalsAutoFight and K.isInDuelMatch() end
 	return S.Bot
 end
-
----------------------------------------------------------------- rastreio de estado
 local chain = { m = nil, n = 0, last = -1e9, idx = 0, at = -1e9 }
 K.ST = setmetatable({}, { __mode = "k" })
 function K.watch(m)
@@ -521,7 +446,6 @@ function K.track(now)
 	end
 end
 onStop(function() for _, s in K.ST do for _, c in s.cs do pcall(c.Disconnect, c) end end end)
-
 local ragEnd, wasRag = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
 local function scan(r, maxd)
 	local out, inArena, inDuel, now = {}, LP:GetAttribute("InArena") == true, K.isInDuelMatch(), os.clock()
@@ -567,11 +491,9 @@ local function pick(list, maxd, needHit)
 	for _, e in list do if e.d <= maxd and (not needHit or e.hit) and better(e, best) then best = e end end
 	return best
 end
-
 local function allowedE(e)
 	local p = Players:GetPlayerFromCharacter(e.m)
 	if not p then
-		-- NPC de duelo: já passou por scan() (que valida time e arena); aqui só confere de novo o time.
 		return K.isInDuelMatch() and S.RivalsNpc and not K.isTeammate(e.m, nil)
 	end
 	if K.isTeammate(e.m, p) then return false end
@@ -616,8 +538,6 @@ local function scoreOf(e, r, now)
 	if (ignoreUntil[e.m] or 0) > now then s += 1000 end
 	return s
 end
-
----------------------------------------------------------------- detecção de ataques
 local M1, AB, IGN, M1I = {}, {}, {}, {}
 for _, t in { CC.Animations, CC.AnimationsR6 } do
 	if type(t) == "table" then
@@ -694,8 +614,6 @@ local function swingEdges(h)
 	end
 	return idx
 end
-
----------------------------------------------------------------- classificação inteligente de habilidades (AbilityConfig real)
 K.FREE = { Jet = 1, AirDash = 1, Updraft = 1, FlashStep = 1, Rewind = 1, Cyclone = 1, IceSlide = 1, IcePillar = 1 }
 K.MOUSE = { Fireball = 1, AirSlash = 1, HollowPurple = 1, TimeBomb = 1, Yank = 1, IceDragon = 1, Snowball = 1, Meteor = 1,
 	Geyser = 1, IceTrap = 1, Blizzard = 1, WaterPrison = 1, Swap = 1, WaterCannon = 1, Flamethrower = 1,
@@ -711,24 +629,16 @@ K.HEAL = { Heal = 1, Regeneration = 1, Rest = 1, IceBlock = 1, HotSpring = 1 }
 K.AERIAL = { Jet = 1, Updraft = 1, AirDash = 1, Pounce = 1, Skyfall = 1, Blink = 1, FlashStep = 1, HeavyLanding = 1,
 	DodgeRoll = 1, Phase = 1, Cleanse = 1, Defibrillator = 1 }
 K.REACTIVE = { Counter = 1, UltraInstinct = 1, Reflect = 1, DodgeRoll = 1, Phase = 1, Barrier = 1, Cleanse = 1 }
--- Estilos do bot. Matador = comportamento original (chance x0.6, sem postura de guarda). Equilibrado e Defensivo
--- bloqueiam mais e, com todas as skills em cooldown, seguram o Block em ciclos (stanceOn/Off, em segundos).
--- Todos os valores de chance/duração abaixo são de ajuste (não medidos no jogo).
 K.STYLE = {
 	Matador = { scale = 0.6 },
 	Equilibrado = { scale = 1.3, stanceOn = 0.45, stanceOff = 0.8 },
 	Defensivo = { scale = 2.4, stanceOn = 0.9, stanceOff = 0.3, hold = 0.45 },
-	-- Perfil fixo do Farm Rivals (equilibrado/defensivo). Valores de ajuste, não calibrados no jogo.
 	Rivals = { scale = 1.5, stanceOn = 0.45, stanceOff = 0.8 },
 }
--- Recuo do Farm Rivals: com todas as skills em cooldown, vida menor que a do alvo e sem buff recente, recua KITE_ON s a cada KITE_PERIOD s (valores de ajuste).
 K.KITE_PERIOD, K.KITE_ON = 2.6, 0.7
 K.BUFF_HOLD = 8 -- s sem recuar após castar um buff (duração real do buff não medida)
--- Contra alvo com Block na frente, skill sem quebra-block espera o flanco; após tantos segundos presa, libera (alcance >= 14).
 K.BLOCK_PATIENCE = 4
--- Farm Rivals: chance (%) de segurar Block contra golpe VERIFICADO (swing/cast visto), sem o sorteio baixo do bot comum. Ajuste, não calibrado.
 K.RV_BLOCK = { m1 = 82, skill = 95 }
-
 local PLAN = {}
 local function vLimit(c, gap)
 	if gap then return 9.5 end
@@ -747,7 +657,6 @@ local function plan(id, c)
 	end
 	local aim = (K.FREE[id] or c.Aim == "Free") and "free" or (K.TRACK[id] or c.Aim == "Track") and "track"
 		or (K.MOUSE[id] or c.Aim == "Mouse") and "mouse" or "none"
-
 	local lunge = nOr(c.Lunge, 0)
 	local hitZ = typeof(c.HitSize) == "Vector3" and c.HitSize.Z or nil
 	local reach = c.Range or c.Distance or c.RushRange
@@ -759,7 +668,6 @@ local function plan(id, c)
 		or (c.Ahead and c.Ahead + nOr(c.Radius, 0))
 		or c.Radius or c.BurstRadius or c.BlastRadius or c.Length or c.Lock
 	if dmg and not reach then reach = 14 end
-
 	local kind = (K.REACTIVE[id] or c.Reflect or c.MeleeReach or type(c.Immune) == "number" or id == "Cleanse" or id == "Phase") and "reactive"
 		or ((c.Heal or c.Amount) and (not dmg or (type(c.Heal) == "number" and c.Heal >= dmg * 2))) and "heal"
 		or ((c.Reduce or c.Absorb) and not dmg) and "buff"
@@ -798,8 +706,6 @@ local function holdOf(p, c)
 	if c.RecastAim or c.ClickRecast or p.id == "FlashStep" or p.id == "LightningRecall" or p.id == "TimeBomb" then return 0.25 end
 	return c.CastTime or 0.3
 end
-
----------------------------------------------------------------- estado de combate
 local punch, blocking, wantPunch = false, false, false
 local function setPunch(v) if v ~= punch then punch = v pcall(Combat.SetPunchHeld, v) end end
 local function setBlock(v) if v ~= blocking then blocking = v pcall(Combat.SetBlockHeld, v) end end
@@ -837,8 +743,6 @@ local los do
 		return WS:Raycast(o, T.r.Position - o, rp) == nil
 	end
 end
-
----------------------------------------------------------------- geometria inteligente (buracos, destruição, Ring-Out)
 local rayP = RaycastParams.new()
 rayP.FilterType, rayP.IgnoreWater, rayP.RespectCanCollide = Enum.RaycastFilterType.Exclude, true, true
 local rayAt = 0
@@ -849,7 +753,6 @@ local function updRay(now)
 	for h in Hums do local m = h.Parent if m then l[#l + 1] = m end end
 	rayP.FilterDescendantsInstances = l
 end
-
 K.VOID_DROP = 20
 function K.groundProbe(p, maxDrop)
 	local drop = maxDrop or K.VOID_DROP
@@ -887,7 +790,6 @@ local function segDist(a, b, p)
 	local t = math.clamp((p - a):Dot(ab) / l2, 0, 1)
 	return (a + ab * t - p).Magnitude
 end
-
 local jumpAt = 0
 local function jumpNow(h, now)
 	if now - jumpAt < 0.42 then return false end
@@ -895,7 +797,6 @@ local function jumpNow(h, now)
 	h.Jump = true
 	return true
 end
-
 local function obstacleAhead(r, dir)
 	local d = safeUnit(flat(dir))
 	if d == Vector3.zero then return false, false end
@@ -912,20 +813,17 @@ local function obstacleAhead(r, dir)
 	if high and high.Instance.CanCollide then return false, true end
 	return true, false
 end
-
 function K.scanGap(pos, dir, speed)
 	local d = safeUnit(flat(dir))
 	if d == Vector3.zero then return "clear" end
 	local floorProbe = K.groundProbe(pos, 10)
 	local floorY = floorProbe and floorProbe.Y or (pos.Y - 3)
-
 	local maxScan = 20.0
 	local wall = WS:Raycast(pos + Vector3.new(0, 1.6, 0), d * maxScan, rayP)
 	if wall and wall.Instance.CanCollide and math.abs(wall.Normal.Y) < 0.52 then
 		maxScan = math.max(0, wall.Distance - 0.8)
 	end
 	if maxScan < 2.2 then return "clear" end
-
 	local firstGap, landDist, landPos
 	local samples = { 2.2, 4.2, 6.2, 8.4, 10.8, 13.4, 16.0, 18.8 }
 	for _, dist in samples do
@@ -949,7 +847,6 @@ function K.scanGap(pos, dir, speed)
 			end
 		end
 	end
-
 	if not firstGap then return "clear" end
 	if landDist then
 		local gapWidth = landDist - firstGap
@@ -962,7 +859,6 @@ function K.scanGap(pos, dir, speed)
 	end
 	return "abyss", firstGap
 end
-
 function K.hasWideHoleBetween(pos, dest)
 	local d = flat(dest - pos)
 	local len = d.Magnitude
@@ -975,7 +871,6 @@ function K.hasWideHoleBetween(pos, dest)
 	end
 	return false
 end
-
 function K.detourAroundHole(pos, goalDir, speed, now)
 	local d = safeUnit(flat(goalDir))
 	if d == Vector3.zero then return Vector3.zero end
@@ -1011,7 +906,6 @@ function K.detourAroundHole(pos, goalDir, speed, now)
 	end
 	return Vector3.zero
 end
-
 local navPath = PFS:CreatePath({ AgentRadius = 1.8, AgentHeight = 5.0, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4 })
 local wps, wpI, pathBusy, pathGoal, lastPathAt, pathFailUntil, pathGen = {}, 1, false, nil, 0, 0, 0
 local holdUntil, forceUntil, blkAt, blkCache = 0, 0, 0, false
@@ -1118,7 +1012,6 @@ local function steer(r, h, dest, now)
 	end
 	return raw
 end
-
 local lastPos, stuckSince, stuckCd, unstickUntil, unstickSign = nil, nil, 0, 0, 1
 local function stuckUpdate(h, r, mv, now, dt)
 	local pos = r.Position
@@ -1142,7 +1035,6 @@ local function stuckUpdate(h, r, mv, now, dt)
 		resetPath()
 	end
 end
-
 function K.resolveTerrainMove(c, h, r, mv, goalDir, now, dt)
 	if mv.Magnitude <= 0.15 then
 		B.gapUntil = 0
@@ -1153,7 +1045,6 @@ function K.resolveTerrainMove(c, h, r, mv, goalDir, now, dt)
 	local speed = flat(r.AssemblyLinearVelocity).Magnitude
 	local dir = safeUnit(flat(mv))
 	local inGapJump = now < B.gapUntil and B.gapDir.Magnitude > 0.5
-
 	if inGapJump then
 		if not airMe and now > (B.gapUntil - 0.22) then
 			B.gapUntil = 0
@@ -1161,7 +1052,6 @@ function K.resolveTerrainMove(c, h, r, mv, goalDir, now, dt)
 			return B.gapDir, true
 		end
 	end
-
 	if airMe then
 		if groundAt(pos + dir * 4.5) or groundAt(pos + dir * 8.5) then
 			return mv, false
@@ -1176,7 +1066,6 @@ function K.resolveTerrainMove(c, h, r, mv, goalDir, now, dt)
 		end
 		return bestAir or mv, false
 	end
-
 	if S.GapParkour then
 		local status, firstGap, landDist, landPos = K.scanGap(pos, dir, speed)
 		if status == "jump_gap" and firstGap and firstGap <= 5.8 and now >= castUntil then
@@ -1225,11 +1114,8 @@ function K.resolveTerrainMove(c, h, r, mv, goalDir, now, dt)
 			return safe, false
 		end
 	end
-
 	return mv, false
 end
-
----------------------------------------------------------------- dash
 local dashT, dashSeen, dashHooked = { front = -1e9, side = -1e9 }, 0, false
 if Combat.DashUsed then
 	dashHooked = pcall(function()
@@ -1245,12 +1131,6 @@ local function dashReady(kind, now)
 	return now - dashT.side >= CC.Dash.Side.Cooldown + 0.05
 end
 K.dashReady = dashReady
-local function dashKindOf(dir, fwd)
-	local dt = dir:Dot(fwd)
-	if dt >= 0.6 then return "front", K.DASH_DIST end
-	if dt <= -0.6 then return "back", K.DASH_SIDE end
-	return "side", K.DASH_SIDE
-end
 local function doDash(kind, dir, now)
 	if not ctrl then return end
 	local prev = kind == "front" and dashT.front or dashT.side
@@ -1277,24 +1157,14 @@ local function doDash(kind, dir, now)
 	end
 end
 K.doDash = doDash
-
----------------------------------------------------------------- v13.1: anti-queda (void/limbo) e proteção anti-Gojo
--- Valores de ajuste, NÃO calibrados em jogo: antecedência da borda (EDGE) e histerese. O que vem do código do jogo
--- (decompilado): campos Radius/BlastRadius/Speed/Ticks/Every/Time/Freeze/Startup das habilidades Gojo e os Kind
--- "Orb"/"Crush"/"Boom"/"Stop" dos módulos GojoBlue/GojoRed/GojoVoid. NÃO confirmado: o Id exato dessas habilidades
--- em AC.Abilities (o código assume que contém "gojo" + void/blue/red; o botão "Diagnóstico Gojo" lista o que existe).
 K.EDGE = { MIN = 4.5, GAIN = 0.4, MAX = 14, HOLD = 0.18 }
 K.EG = { trig = 0, air = 0, falls = 0, falling = false, safeAt = 0, dir = nil, dirUntil = 0, lastMode = "-", lastGap = 0 }
 K.GJ = { gojos = setmetatable({}, { __mode = "k" }), zones = {}, hooked = {}, seen = 0, casts = 0, noData = 0, dashes = 0, escapeUntil = 0, last = "-" }
 K.lastSafe = nil
-
 local function edgeThreat(pos, d, look, spd)
 	local st, gap = K.scanGap(pos, d, spd)
 	return st == "abyss" and gap ~= nil and gap <= look, gap
 end
-
--- Filtro final do movimento. Cobre o que o terreno-por-direção-desejada não vê: inércia (knockback, dash, lunge do M1),
--- strafe lateral e recuo. Saltos/dashes de gap planejados passam (status jump_gap/dash_gap não é "abyss").
 function K.edgeGuard(h, r, cmv, now)
 	if not S.EdgeGuard then return cmv end
 	local EG, pos = K.EG, r.Position
@@ -1348,9 +1218,6 @@ function K.edgeGuard(h, r, cmv, now)
 	EG.dir, EG.dirUntil = out, now + K.EDGE.HOLD
 	return out
 end
-
--- Zonas de perigo das habilidades Gojo. Cada zona: esfera { c, r } ou cápsula { a, b, r }, com untilT; "follow" = Model
--- cujo HumanoidRootPart define o centro em tempo real (Void segue o conjurador durante o Startup).
 local GJ_ON = { Void = "GojoVoid", Blue = "GojoBlue", Red = "GojoRed" }
 function K.gojoKind(id)
 	local s = type(id) == "string" and id:lower() or ""
@@ -1416,9 +1283,6 @@ local function zoneEscape(z, pos, fb)
 	end
 	return best or Vector3.zero
 end
-
--- Recuo: escolhe a melhor direção para trás do alvo (chão à frente, sem parede, sem borda, longe de zonas Gojo), com histerese de 0.5 s
--- para não oscilar. Retorna nil se não houver saída segura. Pesos são de ajuste, não calibrados.
 function K.retreatDir(pos, fwd, strafe, spd, now)
 	local R = B.retreat
 	if R and now < R.untilT and groundAt(pos + R.dir * 5, 12) then return R.dir end
@@ -1441,8 +1305,6 @@ function K.retreatDir(pos, fwd, strafe, spd, now)
 	if best then B.retreat = { dir = best, untilT = now + 0.5 } end
 	return best
 end
-
--- Movimento: dentro da zona (+margem) foge; fora, não deixa o passo seguinte entrar nela.
 function K.zoneGuard(r, cmv, now)
 	local zs = K.gojoActive(now)
 	if #zs == 0 then return cmv end
@@ -1468,19 +1330,13 @@ function K.zoneGuard(r, cmv, now)
 	end
 	return out
 end
-
 function K.guardMove(h, r, cmv, now)
 	return K.edgeGuard(h, r, K.zoneGuard(r, cmv, now), now)
 end
-
--- Dash de fuga e trava de skills/Block enquanto estiver dentro de uma zona. Retorna true se há zona perigosa em cima de mim.
--- Gojo conhecido: já vi esse personagem conjurar uma habilidade Gojo (memória de 120 s).
 function K.isGojo(m)
 	local t = K.GJ.gojos[m]
 	return t ~= nil and os.clock() - t < 120
 end
--- Alvo protegido: conjurador com Void em andamento (Startup + congelamento). ASSUNÇÃO: nesse intervalo ele não deve ser atacado;
--- o atributo real de proteção não foi medido (o Diagnóstico Gojo imprime os atributos do alvo atual para confirmar).
 function K.gojoProtected(m)
 	if not S.GojoGuard then return false end
 	local now = os.clock()
@@ -1520,9 +1376,6 @@ function K.gojoStep(c, h, r, now)
 	end
 	return act
 end
-
--- Cast inimigo (BridgeKet "Ability"/"Cast"): Void tem zona esférica seguindo o conjurador durante o Startup original.
--- Blue só entra por aqui se o evento trouxer Point; o hook de Effect (abaixo) dá a posição exata quando funciona.
 function K.gojoOnCast(d, cf, st)
 	local kind = K.gojoKind(d.Id)
 	if not kind then return end
@@ -1539,8 +1392,6 @@ function K.gojoOnCast(d, cf, st)
 		K.gojoZone("Blue", { key = "Blue:" .. tostring(d.Character), c = d.Point, r = math.max(rad, nOr(cf.BlastRadius, 0)), untilT = now + dur })
 	end
 end
-
--- Efeitos visuais do jogo (módulos Moves.GojoBlue / GojoRed): dão Position/Radius/Time de Blue e From/To de Red.
 function K.gojoEffect(name, p)
 	if type(p) ~= "table" or type(p.Data) ~= "table" then return end
 	local d, cf, now = p.Data, type(p.Config) == "table" and p.Config or {}, os.clock()
@@ -1561,7 +1412,6 @@ function K.gojoEffect(name, p)
 			K.gojoZone("Blue", { key = "Blue:" .. tostring(d.Character or d.Position), c = d.Position, r = rad, untilT = now + dur + 0.3 })
 		end
 	elseif name == "GojoRed" and p.Kind == "Orb" and typeof(d.From) == "Vector3" and typeof(d.To) == "Vector3" then
-		-- Red não traz Character: se eu conjurei há pouco, assume que o efeito é o meu e ignora (heurística).
 		if now - (K.lastCastAt or -1e9) < 1.5 then return end
 		local len = (d.To - d.From).Magnitude
 		local spd = nOr(cf.Speed, 0)
@@ -1592,7 +1442,6 @@ function K.gojoHook()
 		end
 	end
 end
-
 function K.gojoDiag()
 	local lines = {}
 	for id, cf in AC.Abilities do
@@ -1628,8 +1477,6 @@ function K.edgeDiag()
 		:format(tostring(S.EdgeGuard), E.trig, E.air, E.falls, tostring(E.lastMode), E.lastGap, tostring(K.lastSafe)))
 	note("Anti-queda", ("Correções: %d | quedas: %d | último modo: %s"):format(E.trig, E.falls, tostring(E.lastMode)), 6, "info")
 end
-
----------------------------------------------------------------- poderes & combo inteligente
 local function prep(r, T, p, cf, now)
 	local st = K.stOf(p.id, cf)
 	local pingAdv = p.speed and K.ping() * 0.45 or 0
@@ -1646,7 +1493,6 @@ local function prep(r, T, p, cf, now)
 	setFace(T.m, st + p.sustain + 0.2, lead)
 	return pos or T.r.Position, checkAim
 end
-
 local function casterGroundedFor(p, c, h, r, T, now)
 	if not S.GroundCastOnly then return true end
 	if p.kind == "heal" or p.kind == "buff" or p.kind == "reactive" or p.aerialSafe then return true end
@@ -1655,7 +1501,6 @@ local function casterGroundedFor(p, c, h, r, T, now)
 	local vy = r.AssemblyLinearVelocity.Y
 	local sustainedAir = airMe and B.airSince ~= nil and (now - B.airSince >= 0.11)
 	if sustainedAir or vy > 3.5 or vy < -11 then
-		-- Só permite soltar ataque no ar se o alvo TAMBÉM estiver no ar na mesma altura ou for mira 3D livre
 		if T and T.h.FloorMaterial == Enum.Material.Air and math.abs(T.r.Position.Y - r.Position.Y) <= 4.2 then
 			return true
 		end
@@ -1666,7 +1511,6 @@ local function casterGroundedFor(p, c, h, r, T, now)
 	end
 	return true
 end
-
 local function skills(c, h, r, T, kind, now)
 	if Shared.Incapacitated(c) or c:GetAttribute("Blocking") or c:GetAttribute("Silenced") or c:GetAttribute("DuelCountdown") then return end
 	local hp = h.Health / math.max(h.MaxHealth, 1) * 100
@@ -1694,7 +1538,6 @@ local function skills(c, h, r, T, kind, now)
 		end
 	end
 end
-
 local function slotInfo(s)
 	if S.SlotOn[s] == false then return end
 	local d = Hotbar.GetSlot(s)
@@ -1733,9 +1576,7 @@ local function eligible(p, x)
 	if not casterGroundedFor(p, x.c, x.h, x.r, T, x.now) then return false end
 	if not vertOK(p, T, x.r) then return false end
 	if S.PwrSafe and not K.powerSafe(T, x.now, x.stunOk or x.killMode, p) then return false end
-	-- Nukes muito lentos só seguram se alvo estiver longe de morrer e solto no neutro
 	if p.highCommit and not f and not x.killMode and x.d < 8 and not heldDown(T.m) and not x.blocked then return false end
-	-- AoEs muito lentas só evitam alvo dando dash ativo
 	if p.del >= 0.45 and not f and not x.killMode and T.d > 4.5 and not heldDown(T.m) and not x.blocked and T.dashing then
 		return false
 	end
@@ -1947,7 +1788,6 @@ local function botCast(c, h, r, T, x, now)
 	if ok and useId(cur.id, cur.cf, cur.p, r, T, now) then nextSlot() return true end
 	return false
 end
-
 local function attackReady(x, fastOnly)
 	local now = os.clock()
 	for s = 1, Hotbar.SLOT_COUNT do
@@ -1957,8 +1797,6 @@ local function attackReady(x, fastOnly)
 	end
 	return false
 end
-
----------------------------------------------------------------- Bot: seleção de alvo
 local lockT, chaseAt, chaseRef, chaseRefD, farSince = nil, 0, nil, 0, nil
 K.LEASH_GRACE = 1.2
 local function bestOf(lst, r, now, skip)
@@ -2005,7 +1843,6 @@ local function chooseTarget(lst, r, now)
 			if alt then return lockOn(alt, now) end
 		end
 		local curPct = K.hpPct(cur)
-		-- Se atual tem <= 40% (inclui <= 30% e 31%..40%), NÃO troca de alvo até finalizar!
 		if curPct > 40 then
 			local alt = bestOf(lst, r, now, cur.m)
 			if alt then
@@ -2037,7 +1874,6 @@ local function inBox(r, pos)
 	local lat = (rf - look * along).Magnitude
 	return along >= -0.4 and along <= K.M1_REACH + 0.6 and lat <= K.M1_HALFW and math.abs(rel.Y) <= K.M1_HALFH
 end
-
 local function onSwing(r, T, idx, now)
 	chain.idx, chain.at = idx, now
 	if K.cbHitHooked then return end
@@ -2052,12 +1888,9 @@ local function stunSpent(T, now)
 	local nxt = (now - chain.at > K.COMBO_RESET) and 1 or chain.idx % K.COMBO_N + 1
 	return nxt ~= K.COMBO_N
 end
-
 local hl = Instance.new("Highlight")
 hl.FillTransparency, hl.OutlineColor, hl.FillColor, hl.Enabled = 0.75, Color3.fromRGB(255, 60, 60), Color3.fromRGB(255, 60, 60), false
 hl.Parent = WS
-
----------------------------------------------------------------- ping, stunFit, ragdoll cronometrado
 function K.ping()
 	local ok, v = pcall(LP.GetNetworkPing, LP)
 	if ok and type(v) == "number" then return math.clamp(v, 0, 0.3) end
@@ -2145,10 +1978,7 @@ function K.rpStep(c, r, T, x, now)
 	K.RP = nil
 	return useId(pk.id, pk.cf, pk.p, r, T, now)
 end
-
----------------------------------------------------------------- segurança de mira & flanco
 K.dg = { aimOk = 0, aimBad = 0, flank = 0 }
--- v11: Stunned não dá imunidade; projéteis rápidos (>=85) e skills após M1 #1-#3 fluem sem bloqueio
 function K.powerSafe(T, now, bypass, p)
 	if not T.hit then return false end
 	if bypass then return true end
@@ -2221,8 +2051,6 @@ function K.flankDash(r, T, now)
 	end
 	return nil
 end
-
----------------------------------------------------------------- telemetria & BridgeKet
 K.tl = { st = {}, open = {}, rej = 0 }
 function K.tlStat(id)
 	local s = K.tl.st[id]
@@ -2285,9 +2113,6 @@ function K.bindBridge()
 			if type(d) == "table" and typeof(d.Character) == "Instance" and d.Character ~= LP.Character and type(d.Id) == "string" then
 				local cf = AC.Abilities[d.Id]
 				local st = K.stOf(d.Id, cf)
-				-- NÃO MEDIDO em jogo: cf.PullSpeed ~= nil pega qualquer habilidade do tipo "vórtice" (puxão físico contínuo,
-				-- ex.: Tornado PullSpeed=22, Implosion PullSpeed=26). Confirmado só para Tornado, pelo relato de que Block não
-				-- impede o puxão; as demais com PullSpeed entram por heurística até serem confirmadas em jogo.
 				local unb = cf ~= nil and (cf.Break ~= nil or nOr(cf.BlockPush, 0) >= 45 or cf.GrabDamage ~= nil or cf.Freeze ~= nil
 					or cf.Hold ~= nil or cf.Ice ~= nil or cf.Fear ~= nil or cf.Silence ~= nil or nOr(cf.PullSpeed, 0) > 0)
 				local rad = math.max(nOr(cf and cf.Radius, 0), nOr(cf and cf.BlastRadius, 0), nOr(cf and cf.BurstRadius, 0), nOr(cf and cf.Width, 0) * 0.5, 6)
@@ -2423,7 +2248,6 @@ function K.bindBridge()
 					if d[k] ~= nil then addMateRef(d[k]) end
 				end
 			end
-			-- No 2v2 existe exatamente 1 aliado: dado explícito vence listas; lista com 2+ entradas é elenco, não aliado.
 			local rv = K.RV
 			if rv.mateId or rv.mateModel then
 				table.clear(rv.teamIds)
@@ -2439,8 +2263,6 @@ function K.bindBridge()
 					rv.rosterIgnored = n
 				end
 			end
-			-- Adversários sem Player (NPC de duelo): coleta Models do payload que não sejam eu/aliado. As chaves reais do payload
-			-- ficam em rv.roundKeys (aparece no diagnóstico), porque o formato do 2v2 não foi medido.
 			if type(d) == "table" then
 				local mateKeys = { MateModel = true, Mates = true, Teammates = true, Mine = true, MyTeam = true, Team = true }
 				local keys = {}
@@ -2495,7 +2317,6 @@ function K.bindBridge()
 end
 K.bindBridge()
 pcall(K.gojoHook)
-
 function K.rivalsNorm(v)
 	v = string.lower(tostring(v or ""))
 	if v:find("ranked", 1, true) then return "ranked" end
@@ -2506,7 +2327,6 @@ function K.rankedOn()
 	local m = K.optReq("Modules.Client.Interface.DuelInterface.RankedUI")
 	return type(m) == "table" and m.On == true
 end
--- Modo pedido na UI. Retorna nil + motivo quando o jogo não oferece o modo (nunca troca de modo em silêncio).
 function K.rivalsDesiredMode()
 	local m = K.rivalsNorm(S.RivalsMode)
 	if m == "2v2" and WS:GetAttribute("Rivals2v2") ~= true then return nil, "2v2 desativado neste servidor" end
@@ -2520,9 +2340,6 @@ function K.rivalsInvoke(...)
 	local ok, res = pcall(function() return net:InvokeServer(table.unpack(args, 1, args.n)) end)
 	return ok and res or nil
 end
-
--- Clique programático em GuiButton (a UI do Rivals só liga em .Activated). Métodos dependem do executor; o chamador confere o
--- resultado lendo a própria UI. attempt > 1 pula os métodos mais simples para variar a tentativa.
 function K.guiClick(btn, attempt)
 	if typeof(btn) ~= "Instance" or not btn:IsA("GuiButton") then return false end
 	local methods = {
@@ -2560,9 +2377,6 @@ function K.guiClick(btn, attempt)
 	end
 	return false
 end
-
--- Favoritos: o nome do campo NÃO foi medido. Procura em DataController.Data qualquer chave com "fav" cujo valor liste ids de
--- CraftingData.RecipeById (array de ids, array de {Id=...} ou mapa id -> true). Retorna lista ordenada + nomes das chaves usadas.
 function K.rivalsFavorites()
 	local cd = K.optReq("Modules.Shared.CraftingData")
 	local dc = K.optReq("Modules.Client.Core.DataController")
@@ -2594,17 +2408,12 @@ function K.rivalsFavorites()
 	if #out > 0 then return out, table.concat(used, ",") end
 	return nil, nil
 end
--- Habilidades que o jogador possui (mesma fonte que a UI Pick usa: Data.crafted_abilities, lista de ids).
 function K.rivalsOwned()
 	local dc = K.optReq("Modules.Client.Core.DataController")
 	local data = dc and dc.Data
 	local l = type(data) == "table" and data.crafted_abilities
 	return type(l) == "table" and l or {}
 end
-
--- Fase Pick: NÃO bane nem vota. Lê os tiles da própria UI (Mark = número do pick / "X" banido / vazio), e se faltar skill nos slots
--- (até S.RivalsFillTo, máx. 3) clica favoritos livres, sem remover nada que já está marcado. Depois confirma Ready pela UI,
--- porque é o botão da UI que aplica os picks no Hotbar (applyPicks) antes de chamar o servidor.
 function K.rivalsPickPhase()
 	local rv = K.RV
 	local function pickUi()
@@ -2677,7 +2486,6 @@ function K.rivalsPickPhase()
 			note("Rivals", "Slots completados: " .. table.concat(added, ", ") .. why, 6, "info")
 		end
 	end
-	-- confirma pela UI (toggleReady aplica os picks e chama Ready no servidor); se não der, o timer da UI trava sozinho
 	local rb = pk:FindFirstChild("Ready")
 	if rb and rb:IsA("GuiButton") then
 		for attempt = 1, 3 do
@@ -2687,8 +2495,6 @@ function K.rivalsPickPhase()
 		end
 	end
 end
-
--- Portal de entrada do Rivals (Workspace.Game.Map.Duels.LobbyPortal, mesmo caminho que a DuelInterface usa para animar o vórtice).
 function K.rivalsPortal()
 	local g = WS:FindFirstChild("Game")
 	local mp = g and g:FindFirstChild("Map")
@@ -2707,8 +2513,6 @@ function K.rivalsLobbyUi()
 	local lb = dg and dg:FindFirstChild("Lobby")
 	return lb ~= nil and lb:IsA("GuiObject") and lb.Visible == true
 end
--- Saída rápida após o fim da partida: derrota sai em ~3 s; vitória espera mais (tela de resultado / minigame do hype pack,
--- que ainda não é automatizado). "Leave" é o mesmo remoto do botão "Back to lobby". Tempos de ajuste, não medidos.
 K.LEAVE_LOSS, K.LEAVE_WIN = 3, 12
 function K.rivalsLeaveWatch(rv, now)
 	if rv.phase ~= "Result" then return end
@@ -2745,7 +2549,6 @@ function K.rivalsStep(c, now)
 	local inLobby = LP:GetAttribute("InDuels") == true or K.rivalsLobbyUi()
 	local anywhere = LP:GetAttribute("DuelAnywhere") == true
 	if not (queued or inLobby or anywhere) then
-		-- Fora do Rivals: vai direto ao portal (só anda; nada de ataque ou skill).
 		if S.RivalsGoTo then
 			local pos, lp = K.rivalsPortal()
 			if pos then
@@ -2772,7 +2575,6 @@ function K.rivalsStep(c, now)
 	if not want then return end
 	local qMode = LP:GetAttribute("RankedQueued") == true and "ranked" or (LP:GetAttribute("DuelTeamQueue") == true and "2v2" or "1v1")
 	if queued then
-		-- Queue ALTERNA entrar/sair. Fila do modo errado: sai agora, o próximo passo entra no modo certo.
 		if qMode ~= want and (now - rv.queueAt) >= 3 then
 			rv.queueAt = now
 			task.spawn(K.rivalsInvoke, "Queue", qMode)
@@ -2786,23 +2588,6 @@ function K.rivalsStep(c, now)
 			if type(res) == "table" and res.Error then rv.queueErr = tostring(res.Error) end
 		end)
 	end
-end
-function K.rivalsFavDiag()
-	local dc = K.optReq("Modules.Client.Core.DataController")
-	local data = dc and dc.Data
-	if type(data) ~= "table" then note("Favoritos", "DataController.Data indisponível.", 4, "warning") return end
-	local names, favs = {}, {}
-	for k, v in data do
-		names[#names + 1] = tostring(k) .. ":" .. typeof(v)
-		if type(k) == "string" and string.find(string.lower(k), "fav", 1, true) then favs[#favs + 1] = tostring(k) .. ":" .. typeof(v) end
-	end
-	table.sort(names)
-	print("[AF-Fav] chaves de Data: " .. table.concat(names, ", "))
-	local list, key = K.rivalsFavorites()
-	local txt = ("chaves com 'fav': %s\nlidos como favoritos: %s (%s)\ncrafted_abilities: %d"):format(
-		#favs > 0 and table.concat(favs, ", ") or "NENHUMA", list and table.concat(list, ", ") or "nenhum", key or "-", #K.rivalsOwned())
-	print("[AF-Fav] " .. txt)
-	note("Favoritos", txt, 10, "info")
 end
 function K.rivalsStatusText()
 	local inDuel = K.isInDuelMatch()
@@ -2841,56 +2626,6 @@ function K.rivalsUpdateStatus(now)
 		end)
 	end
 end
-
--- Diagnóstico de alvos/time: por que o bot está (ou não) enxergando inimigos. Imprime no console (F9) e notifica.
-function K.rivalsDiag()
-	local rv = K.RV
-	local _, busy = K.rivalsUiBusy()
-	local lines = { ("fase=%s pronto=%s uiOcupada=%s Duel=%s DuelTeam(eu)=%s Team(eu)=%s aliado=%s elencoIgnorado=%s alvo=%s alvosNaLista=%d"):format(
-		rv.phase, tostring(K.rivalsCombatReady(LP.Character)), tostring(busy), tostring(LP:GetAttribute("Duel")),
-		tostring(LP:GetAttribute("DuelTeam")), tostring(LP.Team), tostring(rv.mateId or rv.mateModel), tostring(rv.rosterIgnored),
-		Tg and Tg.m.Name or "-", #list) }
-	local inList = {}
-	for _, e in list do inList[e.m] = true end
-	local nFoe = 0
-	for _ in rv.foeModels do nFoe += 1 end
-	local favs, favKey = K.rivalsFavorites()
-	lines[#lines + 1] = ("relax=%s foeModels=%d roundKeys=%s favoritos=%s"):format(tostring(rv.relax), nFoe, rv.roundKeys,
-		favs and (#favs .. " via " .. tostring(favKey)) or "chave não encontrada")
-	local rows = {}
-	local _, _, myRoot = me()
-	if myRoot then
-		local npcRows = {}
-		for h in Hums do
-			local m = h.Parent
-			if m and m ~= LP.Character and Players:GetPlayerFromCharacter(m) == nil then
-				local hr = m:FindFirstChild("HumanoidRootPart")
-				if hr and (hr.Position - myRoot.Position).Magnitude <= 300 then
-					npcRows[#npcRows + 1] = { d = (hr.Position - myRoot.Position).Magnitude, txt = ("[sem Player] %s | d=%.0f | Duel=%s | foeModel=%s | candidato=%s | aliado=%s"):format(
-						m.Name, (hr.Position - myRoot.Position).Magnitude, tostring(m:GetAttribute("Duel")), tostring(rv.foeModels[m] == true),
-						tostring(K.isDuelNpc(m, hr, myRoot)), tostring(K.teamReason(m, nil) or "não")) }
-				end
-			end
-		end
-		table.sort(npcRows, function(a, b) return a.d < b.d end)
-		for i = 1, math.min(#npcRows, 5) do lines[#lines + 1] = npcRows[i].txt end
-	end
-	for _, q in Players:GetPlayers() do
-		if q ~= LP then
-			local ch = q.Character
-			local hr = ch and ch:FindFirstChild("HumanoidRootPart")
-			rows[#rows + 1] = { d = (hr and myRoot) and (hr.Position - myRoot.Position).Magnitude or math.huge, txt = ("%s | Team=%s | DuelTeam p=%s c=%s | Duel=%s | aliado=%s | naLista=%s"):format(
-				lbl(q), tostring(q.Team), tostring(q:GetAttribute("DuelTeam")), tostring(ch and ch:GetAttribute("DuelTeam")),
-				tostring(q:GetAttribute("Duel")), tostring(ch and K.teamReason(ch, q) or "não"), tostring(ch ~= nil and inList[ch] == true)) }
-		end
-	end
-	table.sort(rows, function(a, b) return a.d < b.d end)
-	for i = 1, math.min(#rows, 8) do lines[#lines + 1] = rows[i].txt end
-	local txt = table.concat(lines, "\n")
-	print("[AF-Diag]\n" .. txt)
-	note("Diagnóstico Rivals", txt, 12, "info")
-end
--- Se o bot está pronto para lutar mas fica 4s sem alvo, imprime o diagnóstico sozinho (no máximo 1x a cada 20s).
 K.nt = { since = 0, noteAt = -1e9 }
 function K.rivalsWatch(c, now)
 	if not (c and K.botActive() and K.isInDuelMatch() and K.rivalsCombatReady(c)) or Tg then K.nt.since = 0 return end
@@ -2903,114 +2638,6 @@ function K.rivalsWatch(c, now)
 		end
 	end
 end
-
----------------------------------------------------------------- farm de hits em grupo
-K.G = { pose = nil, fp = nil, fpT = 0, moving = false, sw = 0, pred = 0, h0 = nil }
-function K.boxCount(P, dir, pts, pad)
-	local hs, off = M1C.HitboxSize / 2, M1C.HitboxOffset
-	local right = dir:Cross(Vector3.yAxis)
-	local n = 0
-	for _, q in pts do
-		local rel = q - P
-		if math.abs(rel:Dot(dir) - off) <= hs.Z + pad and math.abs(rel:Dot(right)) <= hs.X + pad and math.abs(rel.Y) <= hs.Y + pad then n += 1 end
-	end
-	return n
-end
-function K.bestPose(pts, pos, pad)
-	if #pts == 0 then return nil end
-	local anchors, sum = {}, Vector3.zero
-	for _, q in pts do anchors[#anchors + 1] = q sum += q end
-	if #pts > 1 then anchors[#anchors + 1] = sum / #pts end
-	local off, cands = M1C.HitboxOffset, {}
-	for _, a in anchors do
-		for k = 0, 15 do
-			local ang = k * math.pi / 8
-			local dir = Vector3.new(math.cos(ang), 0, math.sin(ang))
-			local P = Vector3.new(a.X - dir.X * off, pos.Y, a.Z - dir.Z * off)
-			local ok = true
-			for _, q in pts do
-				if flat(P - q).Magnitude < K.BB_R + 0.4 and math.abs(q.Y - pos.Y) <= K.BB_H then ok = false break end
-			end
-			if ok then
-				local n = K.boxCount(P, dir, pts, pad)
-				if n > 0 then cands[#cands + 1] = { P = P, dir = dir, n = n, sc = n * 100 - flat(P - pos).Magnitude } end
-			end
-		end
-	end
-	table.sort(cands, function(a, b) return a.sc > b.sc end)
-	for i = 1, math.min(#cands, 6) do
-		if groundAt(cands[i].P) then return cands[i] end
-	end
-	return nil
-end
-function K.hitsVal()
-	local ls = LP:FindFirstChild("leaderstats")
-	local v = ls and ls:FindFirstChild("Hits")
-	return v and type(v.Value) == "number" and v.Value or nil
-end
-function K.groupStart() K.G.sw, K.G.pred, K.G.h0 = 0, 0, K.hitsVal() end
-function K.groupStop()
-	K.G.pose, K.G.fp = nil, nil
-	if K.G.moving then
-		K.G.moving = false
-		local _, h = me()
-		if h then pcall(function() h:Move(Vector3.zero, false) end) end
-	end
-end
-function K.groupTick(h, r, lst, now)
-	local cand = {}
-	for _, e in lst do if e.hit and e.d <= S.GroupR then cand[#cand + 1] = e end end
-	table.sort(cand, function(a, b) return a.d < b.d end)
-	local pts = {}
-	for i = 1, math.min(#cand, 12) do pts[i] = tpos(cand[i].m, 0) or cand[i].r.Position end
-	local look = flat(r.CFrame.LookVector)
-	local n0 = (#pts > 0 and look.Magnitude > 0.1) and K.boxCount(r.Position, look.Unit, pts, K.BOX_PAD) or 0
-	local sw = swingEdges(h)
-	if sw then K.G.sw += 1 K.G.pred += n0 end
-	if #pts == 0 then K.G.pose = nil return false end
-	local newp = K.bestPose(pts, r.Position, K.BOX_PAD)
-	local prev = K.G.pose
-	if prev and newp then
-		local pn = K.boxCount(prev.P, prev.dir, pts, K.BOX_PAD)
-		if pn >= newp.n then newp = { P = prev.P, dir = prev.dir, n = pn } end
-	end
-	K.G.pose = newp
-	return n0 >= math.max(math.min(S.GroupMin, newp and newp.n or 1), 1)
-end
-function K.groupMove(dt)
-	local c, h, r = me()
-	local pose = K.G.pose
-	if not (S.Group and not K.botActive() and c and pose) or Shared.Incapacitated(c) then
-		K.G.fp = nil
-		if K.G.moving then K.G.moving = false if h then pcall(function() h:Move(Vector3.zero, false) end) end end
-		return
-	end
-	local now = os.clock()
-	updRay(now)
-	local pos = r.Position
-	local dist = flat(pose.P - pos).Magnitude
-	if dist > 0.6 then
-		local gDir = safeUnit(flat(pose.P - pos))
-		local mv = dist < 6 and gDir or steer(r, h, Vector3.new(pose.P.X, pose.P.Y, pose.P.Z), now)
-		local jumpingGap
-		mv, jumpingGap = K.resolveTerrainMove(c, h, r, mv, gDir, now, dt)
-		if mv.Magnitude > 0.3 and not jumpingGap then
-			local jump, force = obstacleAhead(r, mv)
-			if jump then jumpNow(h, now) end
-			if force then forceUntil = now + 2.0 end
-			stuckUpdate(h, r, mv, now, dt)
-		else stuckSince = nil end
-		K.G.moving = true
-		h:Move(mv, false)
-		K.G.fp = dist < 2.5 and (pos + pose.dir * 10) or nil
-		K.G.fpT = now + 0.15
-	else
-		if K.G.moving then K.G.moving = false pcall(function() h:Move(Vector3.zero, false) end) end
-		K.G.fp, K.G.fpT = pos + pose.dir * 10, now + 0.15
-	end
-end
-
----------------------------------------------------------------- ESP de estado
 K.eg = {}
 K.espFolder = Instance.new("Folder")
 K.espFolder.Name = "AFEsp"
@@ -3069,41 +2696,30 @@ function K.espStep(now)
 	end
 	for m in K.eg do if not (m.Parent and K.ST[m]) then espClear(m) end end
 end
-
----------------------------------------------------------------- tick (decisões rápidas ~60Hz — foco em Kill, Skills & M1)
 K.blockMinUntil, K.landPt, K.landAt, K.landFor, K.lastBotDashAt = 0, nil, 0, nil, 0
 local function tick(c, h, r, now)
 	local inDuel = K.isInDuelMatch()
 	local bot = K.botActive()
-	local grp = S.Group and not bot
 	if inDuel and not K.rivalsCombatReady(c) then
 		wantPunch, Tg, hl.Adornee, hl.Enabled = false, nil, nil, false
-		K.G.pose = nil
 		return
 	end
-	if not (S.M1 or S.Aura or S.Block or S.Skills or bot or grp) or c:GetAttribute("DuelCountdown") == true then
+	if not (S.M1 or S.Aura or S.Block or S.Skills or bot) or c:GetAttribute("DuelCountdown") == true then
 		wantPunch, Tg, hl.Adornee, hl.Enabled = false, nil, nil, false
-		K.G.pose = nil
 		return
 	end
 	local doBlk = S.Block or (bot and S.BotDefense)
-
 	updRay(now)
-	list = scan(r, ((bot and (S.LowHPPrio or inDuel)) and math.huge) or math.max(bot and S.Range or 0, S.Aura and S.AuraR or 0, grp and S.GroupR or 0, S.DetectR, (bot or S.Skills) and 150 or 0))
+	list = scan(r, ((bot and (S.LowHPPrio or inDuel)) and math.huge) or math.max(bot and S.Range or 0, S.Aura and S.AuraR or 0, S.DetectR, (bot or S.Skills) and 150 or 0))
 	Tg = bot and chooseTarget(list, r, now) or nil
 	hl.Adornee = (bot and Tg) and Tg.m or nil
 	hl.Enabled = (bot and Tg ~= nil)
-
 	wantPunch = false
 	if S.Aura then
 		local a = pick(list, S.AuraR, true)
 		if a then wantPunch = true if S.AuraFace then setFace(a.m, 0.12) end end
 	end
 	if S.M1 then wantPunch = wantPunch or not S.M1Near or pick(list, K.M1_R, true) ~= nil end
-	if grp then
-		if K.groupTick(h, r, list, now) then wantPunch = true end
-	else K.G.pose = nil end
-
 	local kind, th, thInf
 	if doBlk or (bot and (S.BotDefense or S.BotSkills)) or S.Skills then kind, th, thInf = threats(r, list) end
 	local dashDec, casted = nil, false
@@ -3130,15 +2746,12 @@ local function tick(c, h, r, now)
 		end
 		spent = stunSpent(Tg, now)
 	end
-
 	local ehp = (bot and Tg) and (Tg.h.Health / math.max(Tg.h.MaxHealth, 1)) or 1
 	local killMode = bot and S.FinishKill and Tg ~= nil and (ehp <= 0.38 or (Tg.hit and heldDown(Tg.m)))
 	local inCombo = bot and Tg ~= nil and chain.m == Tg.m and chain.n >= 1 and now - chain.last <= 0.72
 	local style = S.RivalsAuto and "Equilibrado" or (S.BotStyle or "Matador")
 	local sp = (S.RivalsAuto and K.STYLE.Rivals) or K.STYLE[style] or K.STYLE.Matador
 	if bot and Tg and B.frontBlocked then K.fbSince = K.fbSince or now else K.fbSince = nil end
-
-	-- Postura de guarda (Equilibrado/Defensivo): com todas as skills em cooldown e o alvo perto, segura o Block em ciclos.
 	local stance = false
 	if sp.stanceOn and bot and S.BotDefense and not S.Block and Tg and not killMode and kind ~= "unblockable"
 		and now >= castUntil and not swNow and not Shared.Incapacitated(c) and Tg.d <= S.DetectR and not heldDown(Tg.m)
@@ -3151,7 +2764,6 @@ local function tick(c, h, r, now)
 		wantPunch = false
 		setFace(Tg.m, S.BlockHold)
 	end
-
 	local x
 	if bot then
 		local T = Tg
@@ -3173,19 +2785,13 @@ local function tick(c, h, r, now)
 			K.landPt, K.landFor = nil, nil
 		end
 	end
-
-	-- Destrava Block rápido para nunca atrasar Kill ou Skills
 	if bot and not S.Block and blocking then
 		if killMode or kind == "unblockable" or (not kind and not stance and now >= K.blockMinUntil) or (style == "Matador" and kind == "m1" and hpP > 0.30) then
 			blockUntil = 0
 			setBlock(false)
 		end
 	end
-
-	-- 0) Proteção anti-Gojo: o movimento de fuga fica em K.guardMove; aqui ficam o dash de fuga e a trava de skills/Block.
 	local gojoEsc = bot and S.GojoGuard and K.gojoStep(c, h, r, now)
-
-	-- 1) Esquiva de emergência SOMENTE para golpes Unblockable verificados
 	if bot and S.BotDefense and S.SmartDodge and kind == "unblockable" and th and canDash and not (killMode and ehp <= 0.16 and hpP > 0.24) then
 		local away = safeUnit(flat(pos - th.r.Position))
 		if away ~= Vector3.zero then
@@ -3207,8 +2813,6 @@ local function tick(c, h, r, now)
 			end
 		end
 	end
-
-	-- 2) PRIORIDADE MÁXIMA: Disparar Skills / Combos / Finalizadores ANTES de qualquer dash ou block!
 	if not dashDec and now >= blockUntil and now >= K.GJ.escapeUntil and not (Tg and K.gojoProtected(Tg.m)) then
 		if bot then
 			if S.BotSkills then
@@ -3219,8 +2823,6 @@ local function tick(c, h, r, now)
 			skills(c, h, r, pick(list, 150), kind, now)
 		end
 	end
-
-	-- 3) PRESSÃO CONTÍNUA DE M1 & KILL AURA INTEGRADA
 	if bot and Tg then
 		local T = Tg
 		if not B.travel or now < castUntil or now < blockUntil or T.d <= K.M1_R + 2.8 then
@@ -3255,8 +2857,6 @@ local function tick(c, h, r, now)
 			end
 		end
 	end
-
-	-- 4) DEFESA TÁTICA & DASHES DE APROXIMAÇÃO (só quando não castou, não está dando soco e passou o ritmo)
 	if not casted and not dashDec then
 		local dashCooldownOk = (now - (K.lastBotDashAt or 0)) >= 1.15
 		if kind and th and doBlk and kind ~= "unblockable" then
@@ -3269,7 +2869,6 @@ local function tick(c, h, r, now)
 			else
 				skipAtkDef = bot and (wantPunch or inCombo or killMode or tgStunNear)
 			end
-			-- Farm Rivals: só deixa de defender quando o alvo não pode revidar (morrendo/atordoado); trocar golpes não é motivo.
 			local rvBlk = bot and S.RivalsAuto and S.RivalsBlock and K.isInDuelMatch()
 			if rvBlk then skipAtkDef = killMode or tgStunNear end
 			if S.Block or not bot then
@@ -3307,14 +2906,12 @@ local function tick(c, h, r, now)
 				end
 			end
 		end
-
 		if bot and Tg and not dashDec and canDash and now >= blockUntil and not wantPunch then
 			local T = Tg
 			local ady = math.abs(T.r.Position.Y - pos.Y)
 			local m = B.mode
 			local isRag = T.m:GetAttribute("Ragdolled") == true
 			local isGuarding = T.m:GetAttribute("Blocking") == true or T.m:GetAttribute("Countering") == true
-
 			if m == "Recuando" and T.d < 14 and dashReady("side", now) and dashCooldownOk then
 				local bd = safeUnit(-B.fwd + B.right * B.strafe * 0.3)
 				if bd ~= Vector3.zero and dashClear(pos, bd, K.DASH_SIDE) then dashDec = { "back", bd } end
@@ -3347,11 +2944,8 @@ local function tick(c, h, r, now)
 			doDash(dashDec[1], dashDec[2], now)
 		end
 	end
-
 	if bot and (now < castUntil or K.RP or gojoEsc or (Tg and K.gojoProtected(Tg.m))) then wantPunch = false end
 end
-
----------------------------------------------------------------- movimento natural & anti-buracos
 local function botTravel(c, h, r, dt)
 	local now = os.clock()
 	local inArena = LP:GetAttribute("InArena") == true
@@ -3360,7 +2954,6 @@ local function botTravel(c, h, r, dt)
 	if inArena or dist <= K.PVP_ARRIVE or not isInsideLobby(pos) then entered = true end
 	B.trip = false
 	if K.isInDuelMatch() or LP:GetAttribute("InDuels") == true or Shared.Incapacitated(c) then B.mode = "Sem alvo" return end
-
 	if not entered or (dist > K.PVP_ARRIVE and not inArena) then
 		updRay(now)
 		B.mode, B.trip = entered and "Voltando ao PvP" or "Indo p/ PvP", true
@@ -3387,7 +2980,6 @@ local function botTravel(c, h, r, dt)
 		h:Move(K.guardMove(h, r, B.cmv, now), false)
 		return
 	end
-
 	updRay(now)
 	local look = safeUnit(flat(r.CFrame.LookVector))
 	if look ~= Vector3.zero and not groundAt(pos + look * 4.5) then
@@ -3405,8 +2997,6 @@ local function botTravel(c, h, r, dt)
 	B.cmv = (B.cmv or Vector3.zero):Lerp(Vector3.zero, 1 - math.exp(-14 * dt))
 	h:Move(K.guardMove(h, r, B.cmv, now), false)
 end
-
--- Anda até o portal do Rivals (Auto Farm fora do Rivals). Mesmo pipeline de movimento do botTravel; sem ataque, skill ou block.
 function K.rivalsWalk(c, h, r, dest, dt)
 	local now = os.clock()
 	if Shared.Incapacitated(c) then h:Move(Vector3.zero, false) return end
@@ -3428,7 +3018,6 @@ function K.rivalsWalk(c, h, r, dest, dt)
 	B.cmv = (B.cmv or mv):Lerp(mv, 1 - math.exp(-15 * dt))
 	h:Move(K.guardMove(h, r, B.cmv, now), false)
 end
-
 local function botMove(dt)
 	local rt = K.RV.travelTo
 	if rt and S.RivalsAuto and not K.isInDuelMatch() then
@@ -3444,7 +3033,7 @@ local function botMove(dt)
 		local _, h = me()
 		if h then pcall(function() h:Move(Vector3.zero, false) end) end
 	end
-	if not K.botActive() then B.mode, B.trip = "-", false return K.groupMove(dt) end
+	if not K.botActive() then B.mode, B.trip = "-", false return end
 	local c, h, r = me()
 	if not c then return end
 	if K.isInDuelMatch() and not K.rivalsCombatReady(c) then
@@ -3492,19 +3081,16 @@ local function botMove(dt)
 	local fwd = safeUnit(flat(aimPos - pos), flat(r.CFrame.LookVector))
 	local right = fwd:Cross(Vector3.yAxis)
 	local casting = now < castUntil
-
 	local wantV = (not airE) and ady > (B.vert and K.VERT_OUT or K.VERT_IN)
 	if wantV ~= B.vert then
 		if B.vertAt == 0 then B.vertAt = now end
 		if now - B.vertAt >= (wantV and 0.15 or 0.08) then B.vert, B.vertAt = wantV, 0 end
 	else B.vertAt = 0 end
 	local vert = B.vert
-
 	if now - (B.losAt or 0) >= 0.1 then
 		B.losAt = now
 		B.los = not lineBlocked(pos + Vector3.new(0, 1, 0), ep + Vector3.new(0, 1, 0))
 	end
-
 	B.weavePhase = (B.weavePhase or 0) + dt * (B.weaveFreq or 1.65)
 	if now >= B.flipAt then
 		B.strafe = -B.strafe
@@ -3513,7 +3099,6 @@ local function botMove(dt)
 		B.weaveFreq = 1.35 + math.random() * 0.9
 	end
 	local organicStrafe = S.NaturalMove and math.clamp(math.sin(B.weavePhase) * 1.1 + B.strafe * 0.2, -1, 1) or B.strafe
-
 	local immune = not e.hit
 	local isCountering = e.m:GetAttribute("Countering") == true
 	local eLook = safeUnit(flat(hr.CFrame.LookVector), -fwd)
@@ -3526,7 +3111,6 @@ local function botMove(dt)
 	local fside = B.fs
 	local onWanted = toMe:Dot(dirWant) >= 0.8
 	local hitNow = inBox(r, aimPos)
-
 	local dest = aimPos
 	if S.PostRagChase and K.landPt and e.m:GetAttribute("Ragdolled") == true then
 		dest = K.landPt
@@ -3534,7 +3118,6 @@ local function botMove(dt)
 		local g = groundBelow(Vector3.new(aimPos.X, ep.Y, aimPos.Z))
 		if g then dest = Vector3.new(aimPos.X, g.Y + 3, aimPos.Z) end
 	end
-
 	local goal = dest
 	local guardT = S.Guard and (e.m:GetAttribute("Blocking") == true or isCountering)
 	if guardT and fdist < 24 and B.los and (not immune or isCountering) and ady <= 5 and not onWanted and eLook:Dot(toMe) > 0.1 and not vert then
@@ -3545,7 +3128,6 @@ local function botMove(dt)
 		goal = Vector3.new(ep.X + nd.X * rr, aimPos.Y, ep.Z + nd.Z * rr)
 	end
 	local goalDir = safeUnit(flat(goal - pos), fwd)
-
 	local kite = false
 	if S.RivalsAuto and K.isInDuelMatch() and not vert and not casting and fdist < 12 and ehp > 0.38 and e.hit
 		and e.m:GetAttribute("Stunned") ~= true and e.m:GetAttribute("Ragdolled") ~= true
@@ -3631,7 +3213,6 @@ local function botMove(dt)
 		end
 		chk = fdist > K.M1_R
 	end
-
 	if chasing then
 		if now >= chaseAt then
 			if chaseAt ~= 0 and chaseRef and (flat(pos) - flat(chaseRef)).Magnitude < 4.5 and d > chaseRefD - 2.5 then
@@ -3640,10 +3221,8 @@ local function botMove(dt)
 			else chaseRef, chaseRefD, chaseAt = pos, d, now + 2.8 end
 		end
 	else chaseAt = 0 end
-
 	local jumpingGap
 	mv, jumpingGap = K.resolveTerrainMove(c, h, r, mv, chasing and goalDir or mv, now, dt)
-
 	if fdist < K.BB_R + 0.8 and ady <= K.BB_H then chk = false end
 	if mv.Magnitude > 0.3 and chk and not jumpingGap and not casting then
 		if now - (B.obsAt or 0) >= 0.06 then
@@ -3658,7 +3237,6 @@ local function botMove(dt)
 	if now < unstickUntil and mv.Magnitude > 0 and not jumpingGap then
 		mv = safeUnit(mv * 0.85 + safeUnit(mv:Cross(Vector3.yAxis)) * unstickSign * 0.65)
 	end
-
 	if S.NaturalMove then
 		local rate = (jumpingGap and 28) or (chasing and 16) or 19
 		B.cmv = (B.cmv or mv):Lerp(mv, 1 - math.exp(-rate * dt))
@@ -3667,14 +3245,10 @@ local function botMove(dt)
 		else B.cmv = (B.cmv or mv):Lerp(mv, 1 - math.exp(-34 * dt)) end
 	end
 	h:Move(K.guardMove(h, r, B.cmv, now), false)
-
 	B.mode, B.mv, B.fwd, B.right, B.goalDir, B.ep = mode, mv, fwd, right, goalDir, ep
 	B.dirWant, B.sideToward, B.onWanted, B.hit, B.frontBlocked = dirWant, sideToward, onWanted, hitNow, frontBlocked
-	-- Ativa Sprint 24 do MovementController sempre que estiver perseguindo (> M1_R + 1.2)
 	B.travel = chasing and not casting and (fdist > K.M1_R + 1.2 or not B.los or mv:Dot(fwd) < 0.72)
 end
-
----------------------------------------------------------------- loops
 conn(RS.Heartbeat, function(dt)
 	local now = os.clock()
 	local c, h, r = me()
@@ -3689,14 +3263,11 @@ conn(RS.Heartbeat, function(dt)
 	K.tlSweep(now)
 	acc += dt
 	if acc >= 0.016 then acc = 0 tick(c, h, r, now) end
-	local gfp = (S.Group and not botNow and K.G.fp and now < K.G.fpT) and K.G.fp or nil
 	local fhr = F.m and now < F.t and F.m.Parent and c:GetAttribute("Ragdolled") ~= true and F.m:FindFirstChild("HumanoidRootPart")
 	local moveFace = botNow and B.travel and B.mv.Magnitude > 0.3 and now >= castUntil and now >= blockUntil and not wantPunch and c:GetAttribute("Ragdolled") ~= true
-	if gfp or fhr or moveFace then
+	if fhr or moveFace then
 		if not autoRot and not (h.CameraOffset.X > 0.1) then h.AutoRotate = false autoRot = true end
-		if gfp then
-			face(r, gfp, 1 - math.exp(-18 * dt))
-		elseif moveFace then
+		if moveFace then
 			face(r, r.Position + safeUnit(flat(B.cmv or B.mv), flat(B.mv)) * 12, 1 - math.exp(-14 * dt))
 		else
 			local lead = F.lead or ((botNow and Tg and Tg.m == F.m) and K.M1_START or 0)
@@ -3711,7 +3282,6 @@ conn(RS.Heartbeat, function(dt)
 	setBlock(now < blockUntil)
 end)
 conn(RS.RenderStepped, function() K.espStep(os.clock()) end)
-
 RS:BindToRenderStep("AF_Cam", Enum.RenderPriority.Camera.Value + 3, function(dt)
 	local now = os.clock()
 	if A.m and now < A.t and A.m.Parent then
@@ -3755,8 +3325,6 @@ RS:BindToRenderStep("AF_Cam", Enum.RenderPriority.Camera.Value + 3, function(dt)
 	cam.CFrame = cam.CFrame:Lerp(wantCF, 1 - math.exp(-rate * dt))
 end)
 RS:BindToRenderStep("AF_Move", Enum.RenderPriority.Input.Value + 1, botMove)
-
----------------------------------------------------------------- liga/desliga & botão rápido do Bot
 local TG = {}
 local btnRefresh = function() end
 function botReset()
@@ -3780,17 +3348,15 @@ end
 local function applyBot(v)
 	S.Bot = v and true or false
 	btnRefresh()
-	if not S.Bot then botReset() else K.groupStop() end
+	if not S.Bot then botReset() end
 end
 local function setBot(v)
 	applyBot(v)
 	if TG.Bot then pcall(function() TG.Bot:Set(S.Bot, true) end) end
 end
-
 local quickGui = Instance.new("ScreenGui")
 quickGui.Name, quickGui.ResetOnSpawn, quickGui.DisplayOrder = "AFQuickBtn", false, 998
 quickGui.Parent = safeUiParent()
-
 local bb = Instance.new("TextButton")
 bb.Size, bb.Position, bb.Font, bb.TextSize, bb.TextColor3 = UDim2.fromOffset(104, 34), UDim2.fromOffset(16, 160), Enum.Font.GothamBold, 13, Color3.new(1, 1, 1)
 bb.Visible = S.QuickBtn
@@ -3798,7 +3364,6 @@ bb.Parent = quickGui
 Instance.new("UICorner", bb).CornerRadius = UDim.new(0, 8)
 local bbStroke = Instance.new("UIStroke", bb)
 bbStroke.Thickness, bbStroke.Color = 1, Color3.fromRGB(60, 65, 80)
-
 btnRefresh = function()
 	bb.Text = S.Bot and "BOT: ON" or "BOT: OFF"
 	bb.BackgroundColor3 = S.Bot and Color3.fromRGB(40, 155, 78) or Color3.fromRGB(165, 48, 52)
@@ -3827,8 +3392,6 @@ do
 		setBot(not S.Bot)
 	end)
 end
-
--- Atalho de teclado PC (B = Bot, RightShift = Minimizar/Restaurar janela)
 local Win
 conn(UIS.InputBegan, function(inp, gpe)
 	if gpe or UIS:GetFocusedTextBox() then return end
@@ -3838,14 +3401,7 @@ conn(UIS.InputBegan, function(inp, gpe)
 		if Win._state == "Minimized" then Win:Restore() else Win:Minimize() end
 	end
 end)
-
--- [TESTE-LOGIC-BEGIN]
----------------------------------------------------------------- Hitbox Expander (Hurtbox)
--- Lógica de CLIENTE, NÃO executada no jogo. Ponto NÃO MEDIDO:
---  * se o servidor valida o hit contra a Hurtbox replicada ou contra a cópia dele (mudar o Size aqui só afeta o que ESTE cliente enxerga);
--- Use o botão Diagnóstico Hurtbox e um teste de alcance para medir antes de confiar.
 K.TS = { errAt = -1e9 }
-
 K.HB = {
 	NAME = "Hurtbox", -- informado pelo usuário: fica dentro de cada modelo de jogador
 	SIZE_MIN = 2, SIZE_MAX = 60, -- teto de cautela, não medido
@@ -3853,9 +3409,6 @@ K.HB = {
 	cache = setmetatable({}, { __mode = "k" }), -- modelo -> { parts, at }
 	scanAt = 0, applied = 0, lastErr = nil,
 }
-
--- Todas as BaseParts chamadas Hurtbox dentro do modelo (ou dentro de um contêiner chamado Hurtbox). Funciona com
--- jogadores em qualquer pasta: o modelo vem do Humanoid, não do caminho no Workspace.
 function K.hbParts(m)
 	local HB, now = K.HB, os.clock()
 	local c = HB.cache[m]
@@ -3879,11 +3432,9 @@ function K.hbParts(m)
 	HB.cache[m] = { parts = parts, at = now }
 	return parts
 end
-
 function K.hbApply(part, size, trans)
 	local HB = K.HB
 	if not HB.orig[part] then
-		-- guarda o original ANTES de mexer (o mascaramento de leitura devolve este valor)
 		HB.orig[part] = { Size = part.Size, Transparency = part.Transparency, CanCollide = part.CanCollide, Massless = part.Massless }
 	end
 	local want = Vector3.new(size, size, size)
@@ -3892,7 +3443,6 @@ function K.hbApply(part, size, trans)
 	if part.CanCollide then part.CanCollide = false end -- evita empurrar/prender o seu personagem
 	if not part.Massless then part.Massless = true end
 end
-
 function K.hbRestore(part)
 	local o = K.HB.orig[part]
 	if not o then return end
@@ -3906,13 +3456,10 @@ function K.hbRestore(part)
 		end)
 	end
 end
-
 function K.hbRestoreAll()
 	for p in pairs(K.HB.orig) do K.hbRestore(p) end
 	K.HB.applied = 0
 end
-
--- Expande só os alvos vivos dentro de S.HbRange; o resto volta ao original na hora. Ignora o seu personagem e aliados.
 function K.hbTick()
 	local HB = K.HB
 	local c, _, r = me()
@@ -3946,12 +3493,6 @@ function K.hbTick()
 	end
 	HB.applied = n
 end
-
--- Mascara leituras de Size/Transparency/CanCollide/Massless das Hurtboxes alteradas feitas por scripts do jogo.
--- Efeito colateral: se o próprio CombatController do jogo usa o Size da Hurtbox para decidir o hit no cliente, ele passa
--- a ler o tamanho ORIGINAL e a expansão perde efeito. Por isso fica desligado por padrão. O hook é instalado uma vez por
--- sessão e fica transparente (repassa tudo) quando desligado; não dá para removê-lo.
--- Não esconde os sinais Changed/GetPropertyChangedSignal.
 function K.hbSpoofSet(on)
 	local st = G.AF_HB_SPOOF
 	if not st then
@@ -3981,7 +3522,6 @@ function K.hbSpoofSet(on)
 	st.on = true
 	return true
 end
-
 conn(RS.Heartbeat, function()
 	local now = os.clock()
 	local ok, err = pcall(function()
@@ -3999,7 +3539,6 @@ onStop(function()
 	K.hbRestoreAll()
 	if G.AF_HB_SPOOF then G.AF_HB_SPOOF.on = false end
 end)
-
 function K.hbDiag()
 	local out, folders, nModels, nParts = {}, {}, 0, 0
 	local c = LP.Character
@@ -4027,7 +3566,6 @@ function K.hbDiag()
 	for _, line in ipairs(out) do print("[AF][Hitbox]", line) end
 	note("Hitbox", ("%d modelos, %d Hurtbox(es). Detalhes no console (F9)."):format(nModels, nParts), 5, nParts > 0 and "success" or "warning")
 end
-
 function K.hbStatus()
 	local sp = G.AF_HB_SPOOF
 	print("[AF][Hitbox]", ("ligado=%s expandidas=%d erro=%s | M1_REACH=%.2f st"):format(
@@ -4035,9 +3573,6 @@ function K.hbStatus()
 	print("[AF][Hitbox]", ("Mascarar leituras: hook=%s ativo=%s"):format(tostring(sp and sp.hooked), tostring(sp and sp.on)))
 	note("Hitbox", "Status impresso no console (F9).", 3, "info")
 end
--- [TESTE-LOGIC-END]
-
----------------------------------------------------------------- interface AetherUI
 local function toSet(o)
 	local t = {}
 	if type(o) == "table" then
@@ -4054,7 +3589,6 @@ local function plrOptions()
 	if #l == 0 then l[1] = "Nenhum jogador" end
 	return l
 end
-
 local function buildUI()
 	Win = AetherUI.CreateWindow({
 		Name = "AutoFight Pro",
@@ -4065,7 +3599,6 @@ local function buildUI()
 			FileName = "Config",
 		},
 	})
-
 	local function tog(tab, name, icon, key, cb, saveFlag)
 		TG[key] = tab:CreateToggle({
 			Name = name,
@@ -4087,8 +3620,6 @@ local function buildUI()
 			Callback = function(v) S[key] = v if cb then cb(v) end end,
 		})
 	end
-
-	-- Aba Bot: simples. Todo o resto (M1, skills, quebra-block, finalização, defesa, parkour) está integrado e fixo.
 	local BotTab = Win:CreateTab("Bot", "sword")
 	BotTab:CreateSection({ Text = "Bot", Icon = "bolt" })
 	tog(BotTab, "Ativar Bot (Tecla B)", "sword", "Bot", applyBot, false)
@@ -4106,8 +3637,6 @@ local function buildUI()
 	})
 	tog(BotTab, "Botão flutuante rápido (BOT)", "grid", "QuickBtn", function(v) bb.Visible = v end)
 	BotTab:CreateLabel({ Text = "Integrado: M1 em combo, skills, quebra-block, finalização (<=38% HP), defesa tática e parkour.", Icon = "info" })
-
-	-- Aba Rivals: um único botão (Farm Rivals) + modo. Fila, reentrada, pick, luta e saída do resultado são automáticos.
 	local RivalsTab = Win:CreateTab("Rivals", "target")
 	RivalsTab:CreateSection({ Text = "Farm Rivals", Icon = "sword" })
 	local MODE_LABEL = { ["1v1"] = "Rivals 1v1", ["2v2"] = "Rivals 2v2", ranked = "Ranked" }
@@ -4138,8 +3667,6 @@ local function buildUI()
 	tog(RivalsTab, "Block confiável no Rivals", "shield", "RivalsBlock")
 	RivalsTab:CreateButton({ Name = "Diagnóstico anti-queda", Icon = "info", Callback = K.edgeDiag })
 	RivalsTab:CreateLabel({ Text = "Automático: vai ao Rivals, entra na fila do modo escolhido, completa skills com favoritos, luta (perfil defensivo: Block, esquiva e recuo com skills em cooldown) e reentra. Não vota mapa e não bane.", Icon = "shield" })
-
-	-- Aba Alvos
 	local TargetsTab = Win:CreateTab("Alvos", "user")
 	TargetsTab:CreateSection({ Text = "Filtros de Alvo", Icon = "user" })
 	tog(TargetsTab, "Atacar jogadores", "user", "TP")
@@ -4186,12 +3713,10 @@ local function buildUI()
 		conn(Players.PlayerAdded, queue)
 		conn(Players.PlayerRemoving, queue)
 	end
-
 	TargetsTab:CreateSection({ Text = "Proteção Anti-Gojo", Icon = "shield" })
 	tog(TargetsTab, "Proteção Anti-Gojo", "shield", "GojoGuard")
 	TargetsTab:CreateButton({ Name = "Diagnóstico Gojo (ids, hooks, zonas)", Icon = "info", Callback = K.gojoDiag })
 	TargetsTab:CreateLabel({ Text = "Com Bot/Farm ligado: foge do Void/Blue/Red e não ataca o Gojo enquanto o Void dele está ativo. Id das habilidades e distância real de congelamento não foram medidos (use o diagnóstico).", Icon = "info" })
-
 	TargetsTab:CreateSection({ Text = "Hitbox Expander (Hurtbox)", Icon = "target" })
 	tog(TargetsTab, "Hitbox Expander", "target", "Hitbox", function(v) if not v then K.hbRestoreAll() end end, false)
 	sld(TargetsTab, "Tamanho da Hitbox", "grid", "HbSize", K.HB.SIZE_MIN, K.HB.SIZE_MAX, 1, " st")
@@ -4207,17 +3732,10 @@ local function buildUI()
 	TargetsTab:CreateButton({ Name = "Diagnóstico Hurtbox (pastas e partes)", Icon = "target", Callback = K.hbDiag })
 	TargetsTab:CreateButton({ Name = "Status do Hitbox", Icon = "refresh", Callback = K.hbStatus })
 	TargetsTab:CreateLabel({ Text = "Ignora você e aliados. Só mexe em alvos vivos dentro do alcance; o resto volta ao original. Se o servidor valida o hit com a cópia dele, aumentar aqui não muda nada.", Icon = "info" })
-
-	-- Aba ESP & Farm
-	local EspTab = Win:CreateTab("ESP & Farm", "eye")
+	local EspTab = Win:CreateTab("ESP", "eye")
 	EspTab:CreateSection({ Text = "ESP de Estado", Icon = "eye" })
 	tog(EspTab, "ESP de Ragdoll / Stun / Imune", "eye", "StateESP")
 	sld(EspTab, "Alcance do ESP", "target", "EspR", 20, 250, 5, " st")
-	EspTab:CreateSection({ Text = "Farm de Hits em Grupo", Icon = "grid" })
-	tog(EspTab, "Farm de Hits em grupo", "grid", "Group", function(v) if v then K.groupStart() else K.groupStop() end end, false)
-	sld(EspTab, "Raio de busca", "target", "GroupR", 10, 80, 1, " st")
-	sld(EspTab, "Mínimo de alvos", "user", "GroupMin", 1, 6, 1, "")
-	-- Aba Avulso & Config
 	local SettingsTab = Win:CreateTab("Avulso & Config", "sliders")
 	SettingsTab:CreateSection({ Text = "Assistências Avulsas (sem Bot)", Icon = "bolt" })
 	tog(SettingsTab, "Auto M1 (avulso)", "sword", "M1", nil, false)
@@ -4228,11 +3746,10 @@ local function buildUI()
 	tog(SettingsTab, "Auto Block (avulso)", "shield", "Block", nil, false)
 	tog(SettingsTab, "Auto Skills (avulso)", "flame", "Skills", nil, false)
 	tog(SettingsTab, "Dash sem cooldown (cliente)", "bolt", "NoDash", cfg)
-
 	SettingsTab:CreateSection({ Text = "Ações Rápidas", Icon = "power" })
 	SettingsTab:CreateLabel({ Text = "Atalhos PC: B = Bot ON/OFF  •  RightShift = Minimizar", Icon = "info" })
 	SettingsTab:CreateButton({ Name = "Desligar tudo", Icon = "stop", Callback = function()
-		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "Group", "StateESP", "RivalsAuto", "InstantSkills", "Hitbox", "HbSpoof" } do
+		for _, k in { "M1", "Aura", "Block", "Skills", "Bot", "NoDash", "StateESP", "RivalsAuto", "InstantSkills", "Hitbox", "HbSpoof" } do
 			if TG[k] then TG[k]:Set(false) end
 		end
 		note("AutoFight", "Todas as funções foram desligadas.", 3, "warning")
@@ -4241,19 +3758,15 @@ local function buildUI()
 		if G.AF_STOP then G.AF_STOP() end
 	end })
 end
-
 buildUI()
-
----------------------------------------------------------------- limpeza
 G.AF_STOP = function()
 	G.AF_STOP = nil
-	S.Bot, S.Group, S.StateESP, S.RivalsAuto = false, false, false, false
+	S.Bot, S.StateESP, S.RivalsAuto = false, false, false, false
 	for _, c in conns do pcall(c.Disconnect, c) end
 	pcall(RS.UnbindFromRenderStep, RS, "AF_Cam")
 	pcall(RS.UnbindFromRenderStep, RS, "AF_Move")
 	wantPunch, blockUntil = false, 0
 	setPunch(false) setBlock(false)
-	K.groupStop()
 	local _, h = me()
 	if h then pcall(function() if autoRot then h.AutoRotate = true end h:Move(Vector3.zero, false) end) end
 	for _, f in cleanups do pcall(f) end
@@ -4264,3 +3777,4 @@ end
 cfg()
 K.instantApply(S.InstantSkills)
 note("AutoFight v13 Pro", "Interface simplificada carregada.", 5, "success")
+w
