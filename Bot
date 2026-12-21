@@ -3777,4 +3777,3 @@ end
 cfg()
 K.instantApply(S.InstantSkills)
 note("AutoFight v13 Pro", "Interface simplificada carregada.", 5, "success")
-w
